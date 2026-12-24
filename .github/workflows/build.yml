@@ -67,7 +67,9 @@ jobs:
         run: |
           xcodebuild build -project Butaca.xcodeproj -scheme Butaca -configuration Release \
             -destination "generic/platform=tvOS" -derivedDataPath build/tv \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }}
+          # Falla si el icono no ha entrado en la app.
+          plutil -p build/tv/Build/Products/Release-appletvos/Butaca.app/Info.plist | tee /dev/stderr | grep -q CFBundlePrimaryIcon
           mkdir -p build/ipa/Payload
           cp -R build/tv/Build/Products/Release-appletvos/Butaca.app build/ipa/Payload/
           du -sh build/ipa/Payload/Butaca.app
@@ -82,3 +84,37 @@ jobs:
             build/portada.png
             build/Butaca-sin-firmar.ipa
           if-no-files-found: warn
+
+  # atvloadly vigila las Releases del repo, firma el .ipa y lo instala en el Apple TV.
+  publicar:
+    needs: tvos
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Butaca
+          path: build
+
+      - name: Publicar la versión
+        run: |
+          # Sin cambios en la app no se publica nada, para no reinstalarla en balde.
+          PREV=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$PREV" ] && git diff --quiet "$PREV" HEAD -- Sources Scripts project.yml; then
+            echo "La app no cambia desde $PREV."
+            exit 0
+          fi
+          VER=$(sed -nE 's/.*MARKETING_VERSION: "([^"]+)".*/\1/p' project.yml)
+          test -n "$VER"
+          gh release create "v$VER-$GITHUB_RUN_NUMBER" build/Butaca-sin-firmar.ipa \
+            --target "$GITHUB_SHA" --latest \
+            --title "Butaca $VER ($GITHUB_RUN_NUMBER)" \
+            --notes "$(git log -1 --format=%s)"

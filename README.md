@@ -20,13 +20,13 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 - Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
 - Aún no carga subtítulos externos de addons, solo los incluidos en el vídeo.
 - Permite conexiones HTTP sin cifrar, porque muchos addons domésticos las usan.
-- Todavía no tiene icono, necesario para publicar en la App Store.
 
 ## Compilar
 
-GitHub Actions compila cada cambio en `main`. En la pestaña **Actions**, el artefacto
-`Butaca` contiene una captura y `Butaca-sin-firmar.ipa`. Para instalarlo en un Apple TV
-hay que firmarlo con una cuenta de Apple.
+GitHub Actions compila cada cambio en `main` y, si pasa las pruebas y la app ha cambiado,
+publica una [versión](https://github.com/edumu10/butaca/releases) con `Butaca-sin-firmar.ipa`.
+Para instalarlo en un Apple TV hay que firmarlo con una cuenta de Apple; atvloadly puede
+vigilar las versiones de este repositorio y hacerlo solo.
 
 En un Mac: `brew install xcodegen && Scripts/vlckit.sh && xcodegen generate && open Butaca.xcodeproj`
 
