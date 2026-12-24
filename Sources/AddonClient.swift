@@ -1,0 +1,103 @@
+import Foundation
+
+enum AddonError: LocalizedError {
+    case badURL, badResponse(Int), notAnAddon
+
+    var errorDescription: String? {
+        switch self {
+        case .badURL: "La dirección no es válida."
+        case .badResponse(let code): "El addon respondió con el error \(code)."
+        case .notAnAddon: "Esa dirección no contiene un addon de Stremio."
+        }
+    }
+}
+
+struct Addon: Codable, Hashable, Identifiable {
+    /// Dirección base, sin `/manifest.json`.
+    var base: String
+    var manifest: Manifest
+    var id: String { base }
+}
+
+enum AddonClient {
+    private struct Metas: Decodable {
+        var metas: [Meta]
+        enum CodingKeys: String, CodingKey { case metas }
+        init(from decoder: Decoder) throws {
+            metas = try decoder.container(keyedBy: CodingKeys.self).lossyArray(Meta.self, .metas)
+        }
+    }
+    private struct MetaResponse: Decodable { var meta: Meta }
+    private struct Streams: Decodable {
+        var streams: [MediaSource]
+        enum CodingKeys: String, CodingKey { case streams }
+        init(from decoder: Decoder) throws {
+            streams = try decoder.container(keyedBy: CodingKeys.self).lossyArray(MediaSource.self, .streams)
+        }
+    }
+
+    // MARK: URLs
+
+    /// Acepta `stremio://…`, direcciones sin esquema y con o sin `/manifest.json`.
+    static func normalize(_ input: String) throws -> String {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("stremio://") { s = "https://" + s.dropFirst("stremio://".count) }
+        if !s.contains("://") { s = "https://" + s }
+        if s.hasSuffix("/manifest.json") { s.removeLast("/manifest.json".count) }
+        while s.hasSuffix("/") { s.removeLast() }
+        guard let url = URL(string: s), let host = url.host, !host.isEmpty,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw AddonError.badURL }
+        return s
+    }
+
+    static func encode(_ s: String) -> String {
+        let allowed = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    static func url(base: String, resource: String, type: String, id: String,
+                    extra: [(String, String)] = []) throws -> URL {
+        var path = "\(base)/\(resource)/\(encode(type))/\(encode(id))"
+        if !extra.isEmpty {
+            path += "/" + extra.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
+        }
+        guard let url = URL(string: path + ".json") else { throw AddonError.badURL }
+        return url
+    }
+
+    // MARK: Peticiones
+
+    private static func get<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw AddonError.badResponse(http.statusCode)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func addon(from input: String) async throws -> Addon {
+        let base = try normalize(input)
+        guard let url = URL(string: base + "/manifest.json") else { throw AddonError.badURL }
+        do {
+            return Addon(base: base, manifest: try await get(url, as: Manifest.self))
+        } catch is DecodingError {
+            throw AddonError.notAnAddon
+        }
+    }
+
+    static func catalog(_ addon: Addon, _ catalog: Catalog, extra: [(String, String)] = []) async throws -> [Meta] {
+        let url = try Self.url(base: addon.base, resource: "catalog", type: catalog.type, id: catalog.id, extra: extra)
+        return try await get(url, as: Metas.self).metas
+    }
+
+    static func meta(_ addon: Addon, type: String, id: String) async throws -> Meta {
+        try await get(Self.url(base: addon.base, resource: "meta", type: type, id: id), as: MetaResponse.self).meta
+    }
+
+    static func streams(_ addon: Addon, type: String, id: String) async throws -> [MediaSource] {
+        try await get(Self.url(base: addon.base, resource: "stream", type: type, id: id), as: Streams.self).streams
+    }
+}
