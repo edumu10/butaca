@@ -1,0 +1,49 @@
+name: Butaca
+options:
+  bundleIdPrefix: app.butaca
+  deploymentTarget:
+    tvOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Butaca:
+    type: application
+    platform: tvOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.butaca.tv
+        TARGETED_DEVICE_FAMILY: "3"
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Butaca
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: es
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        NSLocalNetworkUsageDescription: Para conectar con addons y servidores de tu red local.
+        # Muchos addons y servidores domésticos solo ofrecen HTTP.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+  ButacaTests:
+    type: bundle.unit-test
+    platform: tvOS
+    sources: [Tests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Butaca
+schemes:
+  Butaca:
+    build:
+      targets:
+        Butaca: all
+        ButacaTests: [test]
+    test:
+      targets: [ButacaTests]
