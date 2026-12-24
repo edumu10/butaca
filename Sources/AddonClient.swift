@@ -13,7 +13,7 @@ enum AddonError: LocalizedError {
 }
 
 struct Addon: Codable, Hashable, Identifiable {
-    /// Dirección base, sin `/manifest.json`.
+    /// Dirección base, sin `/manifest.json`. Conserva la configuración `?…` si la tiene.
     var base: String
     var manifest: Manifest
     var id: String { base }
@@ -24,7 +24,8 @@ enum AddonClient {
         var metas: [Meta]
         enum CodingKeys: String, CodingKey { case metas }
         init(from decoder: Decoder) throws {
-            metas = try decoder.container(keyedBy: CodingKeys.self).lossyArray(Meta.self, .metas)
+            metas = try decoder.container(keyedBy: CodingKeys.self)
+                .decode([Lossy<Meta>].self, forKey: .metas).compactMap(\.value)
         }
     }
     private struct MetaResponse: Decodable { var meta: Meta }
@@ -32,7 +33,8 @@ enum AddonClient {
         var streams: [MediaSource]
         enum CodingKeys: String, CodingKey { case streams }
         init(from decoder: Decoder) throws {
-            streams = try decoder.container(keyedBy: CodingKeys.self).lossyArray(MediaSource.self, .streams)
+            streams = try decoder.container(keyedBy: CodingKeys.self)
+                .decode([Lossy<MediaSource>].self, forKey: .streams).compactMap(\.value)
         }
     }
 
@@ -43,11 +45,22 @@ enum AddonClient {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.lowercased().hasPrefix("stremio://") { s = "https://" + s.dropFirst("stremio://".count) }
         if !s.contains("://") { s = "https://" + s }
+        let parts = s.split(separator: "?", maxSplits: 1).map(String.init)
+        s = parts.first ?? ""
+        while s.hasSuffix("/") { s.removeLast() }
         if s.hasSuffix("/manifest.json") { s.removeLast("/manifest.json".count) }
         while s.hasSuffix("/") { s.removeLast() }
         guard let url = URL(string: s), let host = url.host, !host.isEmpty,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw AddonError.badURL }
-        return s
+        return parts.count > 1 ? "\(s)?\(parts[1])" : s
+    }
+
+    /// Inserta la ruta antes de la configuración `?…` de la dirección base.
+    private static func join(_ base: String, _ path: String) throws -> URL {
+        let parts = base.split(separator: "?", maxSplits: 1)
+        let query = parts.count > 1 ? "?\(parts[1])" : ""
+        guard let url = URL(string: "\(parts.first ?? "")/\(path)\(query)") else { throw AddonError.badURL }
+        return url
     }
 
     static func encode(_ s: String) -> String {
@@ -58,12 +71,11 @@ enum AddonClient {
 
     static func url(base: String, resource: String, type: String, id: String,
                     extra: [(String, String)] = []) throws -> URL {
-        var path = "\(base)/\(resource)/\(encode(type))/\(encode(id))"
+        var path = "\(resource)/\(encode(type))/\(encode(id))"
         if !extra.isEmpty {
             path += "/" + extra.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
         }
-        guard let url = URL(string: path + ".json") else { throw AddonError.badURL }
-        return url
+        return try join(base, path + ".json")
     }
 
     // MARK: Peticiones
@@ -80,7 +92,7 @@ enum AddonClient {
 
     static func addon(from input: String) async throws -> Addon {
         let base = try normalize(input)
-        guard let url = URL(string: base + "/manifest.json") else { throw AddonError.badURL }
+        let url = try join(base, "manifest.json")
         do {
             return Addon(base: base, manifest: try await get(url, as: Manifest.self))
         } catch is DecodingError {

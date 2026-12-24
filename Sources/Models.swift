@@ -180,6 +180,9 @@ struct Meta: Codable, Hashable, Identifiable {
         return m
     }
 
+    /// El mismo id puede existir en dos tipos distintos.
+    var key: String { "\(type)|\(id)" }
+
     var seasons: [Int] {
         // Los especiales (temporada 0) van al final.
         Set(videos.map { $0.season ?? 1 }).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
@@ -259,7 +262,7 @@ struct MediaSource: Decodable, Hashable {
             if externalUrl != nil { return "Enlace externo: no compatible" }
             return "Fuente no válida"
         }
-        let blocked = ["mkv", "avi", "webm", "wmv", "flv"]
+        let blocked = ["mkv", "avi", "webm", "wmv", "flv", "mpd"]
         let file = (behaviorHints?.filename as NSString?)?.pathExtension.lowercased() ?? ""
         for ext in [parsed.pathExtension.lowercased(), file] where blocked.contains(ext) {
             return "Formato \(ext.uppercased()): no compatible"
@@ -276,6 +279,7 @@ struct WatchProgress: Codable, Hashable {
     var duration: Double
     var updated: Date
 
+    var key: String { "\(meta.type)|\(videoId)" }
     var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isFinished: Bool { fraction > 0.92 }
 }
@@ -285,4 +289,6 @@ struct PlayTarget: Hashable {
     var meta: Meta
     var videoId: String
     var title: String
+
+    var key: String { "\(meta.type)|\(videoId)" }
 }

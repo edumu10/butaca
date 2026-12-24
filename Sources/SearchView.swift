@@ -4,8 +4,17 @@ struct SearchView: View {
     @EnvironmentObject private var addons: AddonStore
     @State private var query = ""
     @State private var rows: [HomeRow] = []
-    @State private var searched = ""
+    @State private var failures = 0
+    @State private var attempt = 0
+    @State private var searched: SearchKey?
 
+    private struct SearchKey: Hashable {
+        var term: String
+        var addons: [Addon]
+        var attempt: Int
+    }
+
+    private var key: SearchKey { SearchKey(term: term, addons: addons.addons, attempt: attempt) }
     private var term: String { query.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
@@ -13,41 +22,50 @@ struct SearchView: View {
             LazyVStack(alignment: .leading, spacing: 60) {
                 ForEach(rows) { row in
                     Shelf(title: row.title, subtitle: row.ref.addon.manifest.name) {
-                        ForEach(row.items) { PosterCard(meta: $0) }
+                        ForEach(row.items, id: \.key) { PosterCard(meta: $0) }
                     }
                 }
                 if rows.isEmpty && !term.isEmpty {
-                    if searched == term {
-                        ContentUnavailableView.search(text: term)
-                    } else {
+                    if searched != key {
                         ProgressView().frame(maxWidth: .infinity)
+                    } else if failures == 0 {
+                        ContentUnavailableView.search(text: term)
                     }
+                }
+                if searched == key && failures > 0 {
+                    Text("Algunos addons no han respondido (\(failures)).").foregroundStyle(.secondary)
+                    Button("Reintentar") { attempt += 1 }
                 }
             }
             .padding(.vertical, 40)
         }
         .scrollClipDisabled()
         .searchable(text: $query, prompt: "Películas, series…")
-        .task(id: term) { await search() }
+        .task(id: key) { await search() }
     }
 
     private func search() async {
-        let wanted = term
-        guard !wanted.isEmpty else {
+        let wanted = key
+        guard !wanted.term.isEmpty else {
             rows = []
-            searched = ""
+            failures = 0
+            searched = nil
             return
         }
         guard wanted != searched else { return }
         // Espera a que se deje de escribir; al cambiar el texto la tarea se cancela.
         try? await Task.sleep(for: .milliseconds(450))
         guard !Task.isCancelled else { return }
-        let refs = addons.addons.flatMap { a in
+        let refs = wanted.addons.flatMap { a in
             a.manifest.catalogs.filter(\.isSearchable).map { CatalogRef(addon: a, catalog: $0) }
         }
-        let result = await loadRows(refs, extra: [("search", wanted)])
+        rows = []
+        failures = 0
+        await loadRows(refs, extra: [("search", wanted.term)]) { rows, failures in
+            self.rows = rows
+            self.failures = failures
+        }
         guard !Task.isCancelled else { return }
-        rows = result.rows
         searched = wanted
     }
 }

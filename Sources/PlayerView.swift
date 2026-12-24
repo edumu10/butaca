@@ -19,12 +19,13 @@ struct SourcesView: View {
     @State private var loading = true
     @State private var failed: [String] = []
     @State private var playing: Playing?
+    @State private var generation = 0
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
                 Text(target.title).font(.title2)
-                if let p = library.resumePosition(target.videoId) {
+                if let p = library.resumePosition(target) {
                     Text("Continuará en \(Duration.seconds(p).formatted(.time(pattern: .hourMinuteSecond)))")
                         .foregroundStyle(.secondary)
                 }
@@ -48,9 +49,9 @@ struct SourcesView: View {
             .padding(.vertical, 40)
         }
         .scrollClipDisabled()
-        .task { if groups.isEmpty { await load() } }
+        .task { if loading { await load() } }
         .fullScreenCover(item: $playing) { item in
-            PlayerScreen(source: item.source, target: target, start: library.resumePosition(target.videoId))
+            PlayerScreen(source: item.source, target: target, start: library.resumePosition(target))
         }
     }
 
@@ -72,6 +73,8 @@ struct SourcesView: View {
     }
 
     private func load() async {
+        generation += 1
+        let current = generation
         loading = true
         failed = []
         groups = []
@@ -84,13 +87,18 @@ struct SourcesView: View {
                     (addon, try? await AddonClient.streams(addon, type: target.meta.type, id: target.videoId))
                 }
             }
+            let order = candidates.map(\.id)
             // Cada addon aparece en cuanto responde, sin esperar al más lento.
             for await (addon, sources) in tasks {
+                guard current == generation, !Task.isCancelled else { return }
                 guard let sources else { failed.append(addon.manifest.name); continue }
-                if !sources.isEmpty { groups.append(Group(addon: addon, sources: sources)) }
+                if !sources.isEmpty {
+                    groups.append(Group(addon: addon, sources: sources))
+                    groups.sort { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
+                }
             }
         }
-        loading = false
+        if current == generation { loading = false }
     }
 }
 
@@ -112,7 +120,7 @@ struct PlayerScreen: View {
             }
             .onDisappear { model.close() }
             .onChange(of: model.ended) { _, ended in if ended { dismiss() } }
-            .alert("No se puede reproducir", isPresented: Binding(get: { model.error != nil }, set: { _ in })) {
+            .alert("No se puede reproducir", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { dismiss() } })) {
                 Button("Volver") { dismiss() }
             } message: {
                 Text(model.error ?? "")
@@ -140,7 +148,8 @@ final class PlayerModel: ObservableObject {
 
     private var timer: Any?
     private var statusObservation: NSKeyValueObservation?
-    private var endObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private var started = false
     private var save: ((Double, Double) -> Void)?
 
     func open(_ source: MediaSource, target: PlayTarget, start: Double?, save: @escaping (Double, Double) -> Void) {
@@ -165,14 +174,24 @@ final class PlayerModel: ObservableObject {
             let message = item.error?.localizedDescription
             Task { @MainActor in self?.statusChanged(status, message: message, start: start) }
         }
-        endObserver = NotificationCenter.default.addObserver(
+        observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.persist()
                 self?.ended = true
             }
-        }
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] note in
+            let cause = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            let message = cause?.localizedDescription
+            Task { @MainActor in
+                self?.persist()
+                self?.error = message ?? "La fuente ha dejado de responder. Prueba con otra."
+            }
+        })
         timer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 15, preferredTimescale: 1), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.persist() }
         }
@@ -183,9 +202,9 @@ final class PlayerModel: ObservableObject {
         persist()
         player.pause()
         if let timer { player.removeTimeObserver(timer) }
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
         timer = nil
-        endObserver = nil
+        observers = []
         statusObservation = nil
         save = nil
         player.replaceCurrentItem(with: nil)
@@ -194,7 +213,8 @@ final class PlayerModel: ObservableObject {
     private func statusChanged(_ status: AVPlayerItem.Status, message: String?, start: Double?) {
         switch status {
         case .readyToPlay:
-            guard player.timeControlStatus == .paused, player.currentTime().seconds < 1 else { return }
+            guard !started else { return }
+            started = true
             if let start {
                 player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self] _ in
                     Task { @MainActor in self?.player.play() }

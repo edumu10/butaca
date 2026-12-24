@@ -65,11 +65,17 @@ struct Shelf<Content: View>: View {
 
 struct PosterGrid<Footer: View>: View {
     var items: [Meta]
+    var onNearEnd: () -> Void = {}
     @ViewBuilder var footer: Footer
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: PosterCard.width), spacing: 40)], spacing: 50) {
-            ForEach(items) { PosterCard(meta: $0) }
+            ForEach(items, id: \.key) { meta in
+                // Se pide más antes de llegar al final, porque el foco no puede bajar a un indicador.
+                PosterCard(meta: meta).onAppear {
+                    if items.suffix(12).contains(where: { $0.key == meta.key }) { onNearEnd() }
+                }
+            }
             footer
         }
     }
@@ -85,10 +91,10 @@ func typeName(_ type: String) -> String {
     }
 }
 
-extension Array where Element: Identifiable {
+extension Array {
     /// Los addons a veces repiten elementos, y ForEach necesita ids únicos.
-    func unique() -> [Element] {
-        var seen = Set<Element.ID>()
-        return filter { seen.insert($0.id).inserted }
+    func unique<Key: Hashable>(by key: KeyPath<Element, Key>) -> [Element] {
+        var seen = Set<Key>()
+        return filter { seen.insert($0[keyPath: key]).inserted }
     }
 }

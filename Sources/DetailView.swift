@@ -7,6 +7,7 @@ struct DetailView: View {
     @State private var full: Meta?
     @State private var loading = true
     @State private var season: Int?
+    @State private var readingAll = false
 
     private var meta: Meta { full ?? preview }
     private var isEpisodic: Bool { meta.type == "series" || (meta.type != "movie" && !meta.videos.isEmpty) }
@@ -22,6 +23,14 @@ struct DetailView: View {
         .scrollClipDisabled()
         .background { backdrop }
         .task { await load() }
+        .fullScreenCover(isPresented: $readingAll) {
+            VStack(spacing: 50) {
+                Text(meta.description ?? "").frame(maxWidth: 1300)
+                Button("Cerrar") { readingAll = false }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+        }
     }
 
     private var backdrop: some View {
@@ -57,12 +66,16 @@ struct DetailView: View {
             HStack(spacing: 30) {
                 if !isEpisodic {
                     NavigationLink(value: PlayTarget(meta: meta.compact, videoId: meta.id, title: meta.name)) {
-                        Label(library.resumePosition(meta.id) == nil ? "Reproducir" : "Continuar", systemImage: "play.fill")
+                        Label(library.resumePosition(PlayTarget(meta: meta, videoId: meta.id, title: meta.name)) == nil ? "Reproducir" : "Continuar", systemImage: "play.fill")
                     }
                 }
                 Button { library.toggle(meta) } label: {
                     Label(library.contains(meta) ? "En mi lista" : "Mi lista",
                           systemImage: library.contains(meta) ? "checkmark" : "plus")
+                }
+                .disabled(library.isFull && !library.contains(meta))
+                if (meta.description?.count ?? 0) > 350 {
+                    Button("Leer todo") { readingAll = true }
                 }
             }
             .padding(.top, 10)
@@ -82,7 +95,7 @@ struct DetailView: View {
                 }
             }
             Shelf(title: seasonName(selected)) {
-                ForEach(meta.episodes(season: selected).unique()) { episodeCard($0) }
+                ForEach(meta.episodes(season: selected).unique(by: \.id)) { episodeCard($0) }
             }
             .id(selected)
         }
@@ -95,7 +108,7 @@ struct DetailView: View {
                     .frame(width: 400, height: 225)
                     .clipped()
                     .overlay(alignment: .bottom) {
-                        if let p = library.progress[video.id] { ProgressView(value: p.fraction).padding(16) }
+                        if let p = library.progress["\(meta.type)|\(video.id)"] { ProgressView(value: p.fraction).padding(16) }
                     }
             }
             .buttonStyle(.card)
@@ -110,7 +123,7 @@ struct DetailView: View {
 
     /// La temporada del último episodio visto, o la primera.
     private var initialSeason: Int {
-        let last = library.progress.values.filter { $0.meta.id == meta.id }.max { $0.updated < $1.updated }
+        let last = library.progress.values.filter { $0.meta.key == meta.key }.max { $0.updated < $1.updated }
         if let last, let video = meta.videos.first(where: { $0.id == last.videoId }) { return video.season ?? 1 }
         return meta.seasons.first ?? 1
     }
@@ -122,10 +135,17 @@ struct DetailView: View {
         loading = true
         for addon in addons.addons where addon.manifest.supports("meta", type: preview.type, id: preview.id) {
             if var found = try? await AddonClient.meta(addon, type: preview.type, id: preview.id) {
-                found.poster = found.poster ?? preview.poster
-                found.background = found.background ?? preview.background
-                full = found
-                break
+                let known = full ?? preview
+                found.poster = found.poster ?? known.poster
+                found.background = found.background ?? known.background
+                if var merged = full {
+                    // La primera ficha manda; de las demás solo se toman los episodios.
+                    merged.videos = found.videos
+                    full = merged
+                } else {
+                    full = found
+                }
+                if preview.type == "movie" || !found.videos.isEmpty { break }
             }
         }
         loading = false

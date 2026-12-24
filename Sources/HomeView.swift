@@ -11,22 +11,32 @@ struct HomeRow: Identifiable {
     }
 }
 
-/// Pide varios catálogos a la vez y conserva el orden de los addons.
-func loadRows(_ refs: [CatalogRef], extra: [(String, String)] = []) async -> (rows: [HomeRow], failures: Int) {
+/// Pide los catálogos de seis en seis y avisa según llegan, en el orden de los addons.
+@MainActor
+func loadRows(_ refs: [CatalogRef], extra: [(String, String)] = [],
+              onUpdate: ([HomeRow], _ failures: Int) -> Void) async {
+    var found: [Int: [Meta]] = [:]
+    var failures = 0
+    var next = 0
+
     await withTaskGroup(of: (Int, [Meta]?).self) { group in
-        for (i, ref) in refs.enumerated() {
+        func enqueue(_ group: inout TaskGroup<(Int, [Meta]?)>) {
+            guard next < refs.count else { return }
+            let i = next
+            let ref = refs[i]
+            next += 1
             group.addTask { (i, try? await AddonClient.catalog(ref.addon, ref.catalog, extra: extra)) }
         }
-        var found: [Int: [Meta]] = [:]
-        var failures = 0
-        for await (i, items) in group {
-            if let items { found[i] = items.unique() } else { failures += 1 }
+        for _ in 0..<6 { enqueue(&group) }
+        while let (i, items) = await group.next() {
+            guard !Task.isCancelled else { return }
+            if let items { found[i] = items.unique(by: \.key) } else { failures += 1 }
+            onUpdate(refs.indices.compactMap { i in
+                guard let items = found[i], !items.isEmpty else { return nil }
+                return HomeRow(ref: refs[i], items: items)
+            }, failures)
+            enqueue(&group)
         }
-        let rows = refs.indices.compactMap { i -> HomeRow? in
-            guard let items = found[i], !items.isEmpty else { return nil }
-            return HomeRow(ref: refs[i], items: items)
-        }
-        return (rows, failures)
     }
 }
 
@@ -34,7 +44,7 @@ struct HomeView: View {
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var library: LibraryStore
     @State private var rows: [HomeRow] = []
-    @State private var loadedFor: [Addon]?
+    @State private var loadedKey: LoadKey?
     @State private var failures = 0
     @State private var attempt = 0
 
@@ -43,13 +53,15 @@ struct HomeView: View {
         var attempt: Int
     }
 
+    private var loadKey: LoadKey { LoadKey(addons: addons.addons, attempt: attempt) }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 60) {
                 if !library.continueWatching.isEmpty { continueShelf }
                 ForEach(rows) { row in
                     Shelf(title: row.title, subtitle: row.ref.addon.manifest.name) {
-                        ForEach(row.items.prefix(25)) { PosterCard(meta: $0) }
+                        ForEach(row.items.prefix(25), id: \.key) { PosterCard(meta: $0) }
                         NavigationLink(value: row.ref) {
                             Label("Ver todo", systemImage: "square.grid.2x2")
                                 .frame(width: PosterCard.width, height: PosterCard.width * 1.5)
@@ -65,12 +77,12 @@ struct HomeView: View {
         }
         .scrollClipDisabled()
         .overlay { if rows.isEmpty && library.continueWatching.isEmpty { placeholder } }
-        .task(id: LoadKey(addons: addons.addons, attempt: attempt)) { await load() }
+        .task(id: loadKey) { await load() }
     }
 
     private var continueShelf: some View {
         Shelf(title: "Seguir viendo") {
-            ForEach(library.continueWatching.prefix(20), id: \.videoId) { item in
+            ForEach(library.continueWatching.prefix(20), id: \.key) { item in
                 VStack(alignment: .leading, spacing: 16) {
                     NavigationLink(value: PlayTarget(meta: item.meta, videoId: item.videoId, title: item.title)) {
                         RemoteImage(url: item.meta.background ?? item.meta.poster)
@@ -94,7 +106,7 @@ struct HomeView: View {
     @ViewBuilder private var placeholder: some View {
         if let error = addons.startupError {
             message("No se pudo conectar", error)
-        } else if loadedFor != addons.addons || (addons.addons.isEmpty && !hasSavedAddons) {
+        } else if loadedKey != loadKey || !addons.isConfigured {
             ProgressView()
         } else if failures > 0 {
             message("Los addons no responden", "Comprueba la conexión a Internet.")
@@ -103,8 +115,6 @@ struct HomeView: View {
                                    description: Text("Añade un addon desde la pestaña Addons."))
         }
     }
-
-    private var hasSavedAddons: Bool { UserDefaults.standard.data(forKey: "addons") != nil }
 
     private func message(_ title: String, _ detail: String) -> some View {
         ContentUnavailableView {
@@ -124,15 +134,20 @@ struct HomeView: View {
     }
 
     private func load() async {
-        let current = addons.addons
-        let refs = current.flatMap { a in
+        // Al volver de una ficha la tarea se repite; no hace falta pedirlo todo otra vez.
+        let key = loadKey
+        guard loadedKey != key else { return }
+        let refs = key.addons.flatMap { a in
             a.manifest.catalogs.filter(\.isBrowsable).map { CatalogRef(addon: a, catalog: $0) }
         }
-        let result = await loadRows(refs)
+        failures = 0
+        if refs.isEmpty { rows = [] }
+        await loadRows(refs) { rows, failures in
+            self.rows = rows
+            self.failures = failures
+        }
         guard !Task.isCancelled else { return }
-        rows = result.rows
-        failures = result.failures
-        loadedFor = current
+        loadedKey = key
     }
 }
 
@@ -141,6 +156,10 @@ struct CatalogGridView: View {
     @State private var items: [Meta] = []
     @State private var genre: String?
     @State private var loadedGenre: String?
+    /// Elementos recibidos, repetidos incluidos: es lo que cuenta el addon para `skip`.
+    @State private var received = 0
+    /// Cambia al elegir otro género; descarta las respuestas anteriores.
+    @State private var generation = 0
     @State private var loading = false
     @State private var finished = false
     @State private var error: String?
@@ -159,53 +178,57 @@ struct CatalogGridView: View {
                     }
                 }
                 .focusSection()
-                PosterGrid(items: items) {
-                    if !finished && !items.isEmpty && error == nil {
-                        ProgressView().onAppear { Task { await loadMore() } }.id(items.count)
-                    }
+                PosterGrid(items: items, onNearEnd: { if error == nil { loadMore() } }) {
+                    if loading && !items.isEmpty { ProgressView() }
                 }
                 if let error {
                     Text(error).foregroundStyle(.secondary)
-                    Button("Reintentar") { Task { await loadMore() } }
+                    Button("Reintentar") { loadMore() }
+                } else if finished && items.isEmpty {
+                    Text("No hay títulos.").foregroundStyle(.secondary)
                 }
             }
         }
         .scrollClipDisabled()
         .overlay { if loading && items.isEmpty { ProgressView() } }
-        .task(id: genre) {
-            // Al volver de una ficha la tarea se repite: conserva la lista y el foco.
-            let key = genre ?? ""
-            if loadedGenre == key && !items.isEmpty {
-                loading = false
-                return
-            }
-            loadedGenre = key
-            items = []
-            finished = false
-            loading = false
-            await loadMore()
-        }
+        .onAppear { start() }
+        .onChange(of: genre) { start() }
     }
 
-    private func loadMore() async {
+    /// Al volver de una ficha se llama otra vez: conserva la lista y el foco.
+    private func start() {
+        let key = genre ?? ""
+        guard loadedGenre != key else { return }
+        loadedGenre = key
+        generation += 1
+        items = []
+        received = 0
+        finished = false
+        loading = false
+        loadMore()
+    }
+
+    private func loadMore() {
         guard !loading, !finished else { return }
         loading = true
         error = nil
-        let requested = genre
+        let current = generation
         var extra: [(String, String)] = []
-        if let requested { extra.append(("genre", requested)) }
-        if !items.isEmpty { extra.append(("skip", String(items.count))) }
-        do {
-            let page = try await AddonClient.catalog(ref.addon, ref.catalog, extra: extra)
-            // Si el género cambió mientras tanto, esta respuesta ya no sirve.
-            guard requested == genre, !Task.isCancelled else { return }
-            let merged = (items + page).unique()
-            finished = merged.count == items.count || !ref.catalog.supports("skip")
-            items = merged
-        } catch {
-            guard requested == genre, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+        if let genre { extra.append(("genre", genre)) }
+        if received > 0 { extra.append(("skip", String(received))) }
+        Task {
+            do {
+                let page = try await AddonClient.catalog(ref.addon, ref.catalog, extra: extra)
+                guard current == generation else { return }
+                let merged = (items + page).unique(by: \.key)
+                finished = merged.count == items.count || !ref.catalog.supports("skip")
+                received += page.count
+                items = merged
+            } catch {
+                guard current == generation else { return }
+                self.error = error.localizedDescription
+            }
+            loading = false
         }
-        loading = false
     }
 }

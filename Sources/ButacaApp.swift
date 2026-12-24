@@ -17,7 +17,10 @@ struct ButacaApp: App {
                 .environmentObject(addons)
                 .environmentObject(library)
                 .preferredColorScheme(.dark)
-                .task { await addons.bootstrap() }
+                .task {
+                    await addons.bootstrap()
+                    await addons.refresh()
+                }
         }
     }
 }

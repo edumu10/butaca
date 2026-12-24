@@ -10,6 +10,12 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try AddonClient.normalize(" stremio://a.com/x/manifest.json "), "https://a.com/x")
         XCTAssertEqual(try AddonClient.normalize("a.com/"), "https://a.com")
         XCTAssertEqual(try AddonClient.normalize("http://192.168.1.5:7000/manifest.json"), "http://192.168.1.5:7000")
+        XCTAssertEqual(try AddonClient.normalize("https://a.com/x/manifest.json/"), "https://a.com/x")
+        let configured = try AddonClient.normalize("https://a.com/x/manifest.json?lang=es")
+        XCTAssertEqual(configured, "https://a.com/x?lang=es")
+        XCTAssertEqual(try AddonClient.normalize(configured), configured)
+        XCTAssertEqual(try AddonClient.url(base: configured, resource: "meta", type: "movie", id: "tt1").absoluteString,
+                       "https://a.com/x/meta/movie/tt1.json?lang=es")
         XCTAssertThrowsError(try AddonClient.normalize("ftp://a.com"))
         XCTAssertThrowsError(try AddonClient.normalize(""))
     }
@@ -57,6 +63,8 @@ final class ProtocolTests: XCTestCase {
     func testSourceSupport() throws {
         XCTAssertNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.m3u8"}"#).unsupportedReason)
         XCTAssertNotNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.mkv"}"#).unsupportedReason)
+        XCTAssertNotNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.mpd"}"#).unsupportedReason)
+        XCTAssertNil(try decode(MediaSource.self, #"{"url":"https://a.com/mi vídeo.mp4"}"#).unsupportedReason)
         XCTAssertNotNil(try decode(MediaSource.self, #"{"infoHash":"abc"}"#).unsupportedReason)
         XCTAssertNotNil(try decode(MediaSource.self,
             #"{"url":"https://a.com/1","behaviorHints":{"filename":"p.MKV"}}"#).unsupportedReason)
@@ -65,6 +73,22 @@ final class ProtocolTests: XCTestCase {
 
 @MainActor
 final class LibraryTests: XCTestCase {
+    func testCorruptAddonsAreNotTreatedAsConfigured() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-addons"))
+        defaults.set(Data("roto".utf8), forKey: "addons")
+        XCTAssertFalse(AddonStore(defaults: defaults).isConfigured)
+        defaults.set(Data("[]".utf8), forKey: "addons")
+        XCTAssertTrue(AddonStore(defaults: defaults).isConfigured)
+    }
+
+    func testSameIdInDifferentTypes() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-types"))
+        defaults.removePersistentDomain(forName: "test-types")
+        let store = LibraryStore(defaults: defaults)
+        store.toggle(Meta(id: "1", type: "movie", name: "Peli"))
+        XCTAssertFalse(store.contains(Meta(id: "1", type: "tv", name: "Canal")))
+    }
+
     func testProgressAndPersistence() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test"))
         defaults.removePersistentDomain(forName: "test")
@@ -74,16 +98,16 @@ final class LibraryTests: XCTestCase {
 
         store.toggle(meta)
         store.record(target, position: 50, duration: .nan)
-        XCTAssertNil(store.resumePosition("tt1"))
+        XCTAssertNil(store.resumePosition(target))
         store.record(target, position: 50, duration: 100)
-        XCTAssertEqual(store.resumePosition("tt1"), 50)
+        XCTAssertEqual(store.resumePosition(target), 50)
 
         let reopened = LibraryStore(defaults: defaults)
         XCTAssertTrue(reopened.contains(meta))
         XCTAssertEqual(reopened.continueWatching.map(\.videoId), ["tt1"])
 
         reopened.record(target, position: 95, duration: 100)
-        XCTAssertNil(reopened.resumePosition("tt1"))
+        XCTAssertNil(reopened.resumePosition(target))
         XCTAssertTrue(reopened.continueWatching.isEmpty)
     }
 }
