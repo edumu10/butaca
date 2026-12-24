@@ -13,6 +13,20 @@ targets:
     type: application
     platform: tvOS
     sources: [Sources]
+    dependencies:
+      - framework: Vendor/TVVLCKit.xcframework
+        embed: true
+      - sdk: libc++.tbd
+      - sdk: libxml2.tbd
+      - sdk: libz.tbd
+      - sdk: libbz2.tbd
+      - sdk: libiconv.tbd
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreText.framework
+      - sdk: OpenGLES.framework
+      - sdk: VideoToolbox.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.butaca.tv
@@ -33,7 +47,11 @@ targets:
   ButacaTests:
     type: bundle.unit-test
     platform: tvOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+        excludes: [Fixtures]
+      - path: Tests/Fixtures
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

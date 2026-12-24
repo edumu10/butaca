@@ -21,6 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Descargar VLCKit
+        run: |
+          Scripts/vlckit.sh
+          find Vendor -name TVVLCKit -type f -exec file {} +
+
       - name: Generar el proyecto de Xcode
         run: |
           command -v xcodegen || brew install xcodegen
@@ -65,6 +70,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           mkdir -p build/ipa/Payload
           cp -R build/tv/Build/Products/Release-appletvos/Butaca.app build/ipa/Payload/
+          du -sh build/ipa/Payload/Butaca.app
+          find build/ipa/Payload/Butaca.app/Frameworks -maxdepth 2 -name TVVLCKit -exec file {} + || true
           (cd build/ipa && zip -qry ../Butaca-sin-firmar.ipa Payload)
 
       - uses: actions/upload-artifact@v7

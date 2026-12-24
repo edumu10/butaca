@@ -11,11 +11,13 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 - Búsqueda en todos los addons
 - Fichas con temporadas y episodios
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
-- Reproductor nativo de Apple
+- Reproductor nativo de Apple para HLS, MP4 y MOV
+- VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
 
 ## Límites
 
-- Reproduce lo que admite AVPlayer: HLS, MP4 y MOV. No MKV, torrents ni YouTube.
+- No reproduce torrents ni YouTube.
+- Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
 - Aún no carga subtítulos externos de addons, solo los incluidos en el vídeo.
 - Permite conexiones HTTP sin cifrar, porque muchos addons domésticos las usan.
 - Todavía no tiene icono, necesario para publicar en la App Store.
@@ -26,4 +28,9 @@ GitHub Actions compila cada cambio en `main`. En la pestaña **Actions**, el art
 `Butaca` contiene una captura y `Butaca-sin-firmar.ipa`. Para instalarlo en un Apple TV
 hay que firmarlo con una cuenta de Apple.
 
-En un Mac: `brew install xcodegen && xcodegen generate && open Butaca.xcodeproj`
+En un Mac: `brew install xcodegen && Scripts/vlckit.sh && xcodegen generate && open Butaca.xcodeproj`
+
+## Licencias de terceros
+
+Usa [VLCKit](https://code.videolan.org/videolan/VLCKit) 3.7.4, de VideoLAN, con licencia
+LGPL 2.1. `Scripts/vlckit.sh` descarga el paquete oficial, sin modificar, y comprueba su SHA-256.

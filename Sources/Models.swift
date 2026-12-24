@@ -254,20 +254,29 @@ struct MediaSource: Decodable, Hashable {
         behaviorHints = try? c.decode(Hints.self, forKey: .behaviorHints)
     }
 
-    /// Motivo por el que AVPlayer no puede abrirlo, o nil si se puede intentar.
+    /// Motivo por el que no se puede abrir con ningún reproductor, o nil si se puede intentar.
     var unsupportedReason: String? {
-        guard let url, let parsed = URL(string: url), ["http", "https"].contains(parsed.scheme?.lowercased() ?? "") else {
+        guard webURL != nil else {
             if infoHash != nil { return "Torrent: no compatible" }
             if ytId != nil { return "YouTube: no compatible" }
             if externalUrl != nil { return "Enlace externo: no compatible" }
             return "Fuente no válida"
         }
-        let blocked = ["mkv", "avi", "webm", "wmv", "flv", "mpd"]
-        let file = (behaviorHints?.filename as NSString?)?.pathExtension.lowercased() ?? ""
-        for ext in [parsed.pathExtension.lowercased(), file] where blocked.contains(ext) {
-            return "Formato \(ext.uppercased()): no compatible"
-        }
         return nil
+    }
+
+    /// AVPlayer no abre estos formatos. Si el enlace no indica cuál es, se prueba antes con AVPlayer.
+    var needsVLC: Bool {
+        guard let webURL else { return false }
+        let formats = ["mkv", "avi", "webm", "wmv", "flv", "mpd", "ts", "m2ts", "mpg", "mpeg"]
+        let file = (behaviorHints?.filename as NSString?)?.pathExtension.lowercased() ?? ""
+        return formats.contains(webURL.pathExtension.lowercased()) || formats.contains(file)
+    }
+
+    private var webURL: URL? {
+        guard let url, let parsed = URL(string: url),
+              ["http", "https"].contains(parsed.scheme?.lowercased() ?? "") else { return nil }
+        return parsed
     }
 }
 

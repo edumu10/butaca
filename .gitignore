@@ -2,3 +2,4 @@ Generated/
 *.xcodeproj/
 build/
 .DS_Store
+Vendor/

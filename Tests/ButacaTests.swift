@@ -61,13 +61,71 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testSourceSupport() throws {
-        XCTAssertNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.m3u8"}"#).unsupportedReason)
-        XCTAssertNotNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.mkv"}"#).unsupportedReason)
-        XCTAssertNotNil(try decode(MediaSource.self, #"{"url":"https://a.com/v.mpd"}"#).unsupportedReason)
-        XCTAssertNil(try decode(MediaSource.self, #"{"url":"https://a.com/mi vídeo.mp4"}"#).unsupportedReason)
-        XCTAssertNotNil(try decode(MediaSource.self, #"{"infoHash":"abc"}"#).unsupportedReason)
-        XCTAssertNotNil(try decode(MediaSource.self,
-            #"{"url":"https://a.com/1","behaviorHints":{"filename":"p.MKV"}}"#).unsupportedReason)
+        func source(_ json: String) throws -> MediaSource { try decode(MediaSource.self, json) }
+        for url in ["https://a.com/v.m3u8", "https://a.com/mi vídeo.mp4", "https://a.com/1"] {
+            let s = try source(#"{"url":"\#(url)"}"#)
+            XCTAssertNil(s.unsupportedReason)
+            XCTAssertFalse(s.needsVLC)
+        }
+        for json in [#"{"url":"https://a.com/v.mkv"}"#, #"{"url":"https://a.com/v.mpd?x=1"}"#,
+                     #"{"url":"https://a.com/1","behaviorHints":{"filename":"p.MKV"}}"#] {
+            let s = try source(json)
+            XCTAssertNil(s.unsupportedReason)
+            XCTAssertTrue(s.needsVLC)
+        }
+        let torrent = try source(#"{"infoHash":"abc","behaviorHints":{"filename":"p.mkv"}}"#)
+        XCTAssertNotNil(torrent.unsupportedReason)
+        XCTAssertFalse(torrent.needsVLC)
+    }
+}
+
+/// Reproduce de verdad un MKV corto con dos audios y subtítulos.
+@MainActor
+final class VLCTests: XCTestCase {
+    private func play(start: Double?) async throws -> (VLCController, [Double], String?) {
+        let url = try XCTUnwrap(Bundle(for: VLCTests.self).url(forResource: "prueba", withExtension: "mkv"))
+        let controller = VLCController()
+        var saved: [Double] = []
+        var message: String?
+        let done = expectation(description: "termina")
+        controller.save = { position, _ in saved.append(position) }
+        controller.finish = { message = $0; done.fulfill() }
+        controller.open(url, title: "Prueba", headers: [:], start: start)
+
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var sawTracks = false
+        let watch = Task { @MainActor in
+            while !Task.isCancelled {
+                if controller.audioTracks.filter({ $0.index >= 0 }).count == 2,
+                   controller.subtitleTracks.contains(where: { $0.index >= 0 }) { sawTracks = true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        await fulfillment(of: [done], timeout: 60)
+        watch.cancel()
+        XCTAssertTrue(sawTracks, "No se han visto las pistas de audio y subtítulos")
+        return (controller, saved, message)
+    }
+
+    func testPlaysMKV() async throws {
+        let (controller, saved, message) = try await play(start: nil)
+        XCTAssertNil(message)
+        XCTAssertEqual(controller.duration, 4, accuracy: 0.5)
+        XCTAssertGreaterThan(try XCTUnwrap(saved.last), 2)
+        controller.close()
+    }
+
+    func testResumesMKV() async throws {
+        let began = Date()
+        let (controller, saved, message) = try await play(start: 2)
+        XCTAssertNil(message)
+        XCTAssertGreaterThan(try XCTUnwrap(saved.first), 1.5)
+        print("Reanudado en 2 s; ha tardado \(Date().timeIntervalSince(began)) s")
+        controller.close()
     }
 }
 

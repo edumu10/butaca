@@ -64,7 +64,11 @@ struct SourcesView: View {
                     if let detail = source.title ?? source.description {
                         Text(detail).font(.caption).lineLimit(3).foregroundStyle(.secondary)
                     }
-                    if let reason = source.unsupportedReason { Text(reason).font(.caption) }
+                    if let reason = source.unsupportedReason {
+                        Text(reason).font(.caption)
+                    } else if source.needsVLC {
+                        Text("Se abre con VLC").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }
@@ -102,13 +106,33 @@ struct SourcesView: View {
     }
 }
 
+/// Usa el reproductor de Apple siempre que puede y VLC para lo demás.
 struct PlayerScreen: View {
     var source: MediaSource
     var target: PlayTarget
     var start: Double?
     @EnvironmentObject private var library: LibraryStore
+    @State private var useVLC = false
+
+    var body: some View {
+        if useVLC || source.needsVLC {
+            // Si Apple falló a mitad, se sigue desde lo último guardado.
+            VLCScreen(source: source, target: target, start: library.resumePosition(target) ?? start)
+        } else {
+            AppleScreen(source: source, target: target, start: start) { useVLC = true }
+        }
+    }
+}
+
+private struct AppleScreen: View {
+    var source: MediaSource
+    var target: PlayTarget
+    var start: Double?
+    var tryVLC: () -> Void
+    @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = PlayerModel()
+    @State private var switching = false
 
     var body: some View {
         PlayerController(player: model.player)
@@ -120,11 +144,21 @@ struct PlayerScreen: View {
             }
             .onDisappear { model.close() }
             .onChange(of: model.ended) { _, ended in if ended { dismiss() } }
-            .alert("No se puede reproducir", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { dismiss() } })) {
-                Button("Volver") { dismiss() }
+            .alert("No se puede reproducir", isPresented: Binding(get: { model.error != nil && !switching }, set: { if !$0 { alertClosed() } })) {
+                Button("Probar con VLC") {
+                    switching = true
+                    tryVLC()
+                }
+                Button("Volver", role: .cancel) { dismiss() }
             } message: {
                 Text(model.error ?? "")
             }
+    }
+
+    /// Con el botón Menu el aviso se cierra sin pulsar nada. Se espera un instante porque
+    /// SwiftUI puede avisar del cierre antes de ejecutar la acción del botón.
+    private func alertClosed() {
+        DispatchQueue.main.async { if !switching { dismiss() } }
     }
 }
 
