@@ -1,0 +1,77 @@
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tvos:
+    # Runner estándar: gratis en repositorios públicos. No usar los "-large" ni "-xlarge".
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generar el proyecto de Xcode
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Preparar el simulador de Apple TV
+        run: |
+          find_tv() {
+            xcrun simctl list devices available --json |
+              jq -r '[.devices | to_entries[] | select(.key | contains("tvOS")) | .value[].udid] | last // empty'
+          }
+          UDID=$(find_tv)
+          if [ -z "$UDID" ]; then
+            xcodebuild -downloadPlatform tvOS
+            UDID=$(find_tv)
+          fi
+          test -n "$UDID"
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Pruebas
+        run: |
+          set -o pipefail
+          xcodebuild test -project Butaca.xcodeproj -scheme Butaca \
+            -destination "id=$UDID" -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Captura de la portada
+        run: |
+          xcrun simctl install "$UDID" build/sim/Build/Products/Debug-appletvsimulator/Butaca.app
+          xcrun simctl launch "$UDID" app.butaca.tv
+          sleep 30
+          xcrun simctl io "$UDID" screenshot build/portada.png
+          # Falla si la app se ha cerrado sola.
+          xcrun simctl spawn "$UDID" launchctl list | grep app.butaca.tv
+
+      - name: Compilar para Apple TV (sin firmar)
+        run: |
+          xcodebuild build -project Butaca.xcodeproj -scheme Butaca -configuration Release \
+            -destination "generic/platform=tvOS" -derivedDataPath build/tv \
+            CODE_SIGNING_ALLOWED=NO
+          mkdir -p build/ipa/Payload
+          cp -R build/tv/Build/Products/Release-appletvos/Butaca.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../Butaca-sin-firmar.ipa Payload)
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Butaca
+          path: |
+            build/portada.png
+            build/Butaca-sin-firmar.ipa
+          if-no-files-found: warn
