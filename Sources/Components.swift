@@ -1,0 +1,94 @@
+import SwiftUI
+
+struct RemoteImage: View {
+    var url: String?
+    var symbol = "film"
+    var mode: ContentMode = .fill
+
+    var body: some View {
+        AsyncImage(url: url.flatMap { URL(string: $0) }) { phase in
+            if let image = phase.image {
+                image.resizable().aspectRatio(contentMode: mode)
+            } else {
+                ZStack {
+                    Rectangle().fill(.white.opacity(0.08))
+                    Image(systemName: symbol).font(.largeTitle).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+struct PosterCard: View {
+    static let width: CGFloat = 220
+    var meta: Meta
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            NavigationLink(value: meta) {
+                RemoteImage(url: meta.poster)
+                    .frame(width: Self.width, height: Self.width * 1.5)
+                    .clipped()
+            }
+            .buttonStyle(.card)
+            .accessibilityLabel(meta.name)
+            Text(meta.name)
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(width: Self.width)
+    }
+}
+
+/// Fila horizontal con título; el foco se mantiene dentro al moverse a los lados.
+struct Shelf<Content: View>: View {
+    var title: String
+    var subtitle: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(title).font(.headline)
+                if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 40) { content }
+            }
+            .scrollClipDisabled()
+        }
+        .focusSection()
+    }
+}
+
+struct PosterGrid<Footer: View>: View {
+    var items: [Meta]
+    @ViewBuilder var footer: Footer
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: PosterCard.width), spacing: 40)], spacing: 50) {
+            ForEach(items) { PosterCard(meta: $0) }
+            footer
+        }
+    }
+}
+
+func typeName(_ type: String) -> String {
+    switch type {
+    case "movie": "Películas"
+    case "series": "Series"
+    case "channel": "Canales"
+    case "tv": "TV en directo"
+    default: type.capitalized
+    }
+}
+
+extension Array where Element: Identifiable {
+    /// Los addons a veces repiten elementos, y ForEach necesita ids únicos.
+    func unique() -> [Element] {
+        var seen = Set<Element.ID>()
+        return filter { seen.insert($0.id).inserted }
+    }
+}
