@@ -508,6 +508,31 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(quits, 1)
     }
 
+    private func launch(_ defaults: UserDefaults, playing: Bool = false) async -> Bool {
+        var quit = false
+        let updater = Updater(version: "0.3.0", build: 9, defaults: defaults, quit: { quit = true })
+        updater.playing = playing
+        await updater.activated()
+        return quit
+    }
+
+    func testUpdatesAtLaunchWithoutLooping() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "updates"))
+        defaults.removePersistentDomain(forName: "updates")
+        defer { defaults.removePersistentDomain(forName: "updates") }
+        FakeUpdates.replies["/api/sources/check"] = nil
+        let unreachable = await launch(defaults)
+        XCTAssertFalse(unreachable, "Sin atvloadly debe abrirse con normalidad")
+        track(latest: "b")
+        let watching = await launch(defaults, playing: true)
+        XCTAssertFalse(watching, "No debe cortar un vídeo")
+        XCTAssertFalse(FakeUpdates.requests.contains(update))
+        let first = await launch(defaults)
+        XCTAssertTrue(first)
+        let again = await launch(defaults)
+        XCTAssertFalse(again, "La instalación anterior falló: no debe cerrarse otra vez")
+    }
+
     func testStaysOpenWhenThereIsNothingToInstall() async {
         track(latest: "")
         let updater = Updater(version: "0.3.0", build: 9, quit: { XCTFail("No debe cerrarse") })

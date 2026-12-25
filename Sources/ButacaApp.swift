@@ -28,9 +28,10 @@ struct ButacaApp: App {
                     // tvOS corta la conexión al suspender la app, así que se abre de nuevo al volver.
                     if phase == .active {
                         server.start()
-                        Task { await updater.checkQuietly() }
+                        if !isTesting { Task { await updater.activated() } }
                     } else if phase == .background { server.stop() }
                 }
+                .overlay { if updater.installing { InstallingView(message: updater.message) } }
                 .preferredColorScheme(.dark)
                 .task {
                     await addons.bootstrap()
@@ -38,6 +39,23 @@ struct ButacaApp: App {
                     await addons.refresh()
                 }
         }
+    }
+}
+
+/// Las pruebas se ejecutan dentro de la app, que no debe intentar actualizarse mientras tanto.
+private let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+private struct InstallingView: View {
+    var message: String?
+
+    var body: some View {
+        VStack(spacing: 40) {
+            ProgressView()
+            Text(message ?? "").font(.title3).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
+        .ignoresSafeArea()
     }
 }
 

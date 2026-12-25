@@ -170,6 +170,7 @@ struct PlayerScreen: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addons: AddonStore
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var updater: Updater
     @State private var useVLC = false
     @State private var next: PlayTarget?
     @State private var counting = false
@@ -199,6 +200,8 @@ struct PlayerScreen: View {
                     .id(playback.id)
             }
         }
+        .onAppear { updater.playing = true }
+        .onDisappear { updater.playing = false }
         .task(id: playback.id) {
             let found = await NextEpisode.target(after: playback.target, addons: addons.addons)
             if !Task.isCancelled { next = found }

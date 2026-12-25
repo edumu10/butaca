@@ -11,7 +11,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Búsqueda en todos los addons
 - Fichas con temporadas y episodios
 - Addons desde el navegador: con la app abierta, entra en `http://IP-DEL-APPLE-TV:8080`
-- Aviso de versiones nuevas y botón para instalarlas con atvloadly (dirección en `Updater.swift`)
+- Al abrirse, se actualiza sola con atvloadly si hay versión nueva; también hay un botón (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
 - Fuentes en una pestaña por addon: primero Wolfmax, luego español, inglés y mejor calidad; oculta otros idiomas
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay

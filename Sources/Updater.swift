@@ -31,20 +31,55 @@ final class Updater: ObservableObject {
     @Published private(set) var available: Release?
     @Published private(set) var busy = false
     @Published private(set) var message: String?
+    /// atvloadly ya está instalando y la app se va a cerrar.
+    @Published private(set) var installing = false
+    /// Lo indica el reproductor: con un vídeo en marcha no se actualiza sola.
+    var playing = false
 
     let version: String
     let build: Int
     private let quit: () -> Void
+    private let defaults: UserDefaults
+    private var launched = false
     private var lastCheck: Date?
 
-    init(version: String? = nil, build: Int? = nil, quit: @escaping () -> Void = { exit(0) }) {
+    init(version: String? = nil, build: Int? = nil, defaults: UserDefaults = .standard, quit: @escaping () -> Void = { exit(0) }) {
         let info = Bundle.main.infoDictionary
         self.version = version ?? info?["CFBundleShortVersionString"] as? String ?? "?"
         self.build = build ?? (info?["CFBundleVersion"] as? String).flatMap(Int.init) ?? 0
+        self.defaults = defaults
         self.quit = quit
     }
 
-    /// Al abrir la app. GitHub limita las consultas, así que no se repite antes de 15 minutos.
+    /// Al pasar a primer plano: recién abierta se actualiza sola; si solo estaba en segundo plano, avisa.
+    func activated() async {
+        if launched { return await checkQuietly() }
+        launched = true
+        await updateAtLaunch()
+    }
+
+    func updateAtLaunch() async {
+        await checkQuietly()
+        guard let available, canRetry(available) else { return }
+        await install(automatic: true)
+    }
+
+    /// Si una instalación falla, la app no debe cerrarse cada vez que se abre:
+    /// tres intentos por versión, separados al menos diez minutos.
+    private func canRetry(_ release: Release) -> Bool {
+        guard defaults.integer(forKey: "auto-update-build") == release.build else { return true }
+        let last = defaults.double(forKey: "auto-update-date")
+        return defaults.integer(forKey: "auto-update-count") < 3 && Date().timeIntervalSince1970 - last >= 600
+    }
+
+    private func recordAttempt(_ release: Release) {
+        let same = defaults.integer(forKey: "auto-update-build") == release.build
+        defaults.set(release.build, forKey: "auto-update-build")
+        defaults.set(same ? defaults.integer(forKey: "auto-update-count") + 1 : 1, forKey: "auto-update-count")
+        defaults.set(Date().timeIntervalSince1970, forKey: "auto-update-date")
+    }
+
+    /// GitHub limita las consultas, así que no se repite antes de 15 minutos.
     func checkQuietly() async {
         if let lastCheck, Date().timeIntervalSince(lastCheck) < 900 { return }
         available = (try? await latest()) ?? available
@@ -75,15 +110,17 @@ final class Updater: ObservableObject {
     }
 
     /// Lanza la instalación y cierra la app, porque atvloadly puede fallar si está abierta.
-    func install() async {
+    func install(automatic: Bool = false) async {
         guard !busy else { return }
         busy = true
         message = "Pidiendo la instalación a atvloadly…"
         do {
-            try await requestInstall()
+            try await requestInstall(automatic: automatic)
+            installing = true
             message = "Instalando. Butaca se va a cerrar; ábrela de nuevo en un par de minutos."
             try? await Task.sleep(for: .seconds(4))
             quit()
+            installing = false
         } catch let failure as Failure {
             message = failure.errorDescription
         } catch {
@@ -110,7 +147,7 @@ final class Updater: ObservableObject {
         var data: T?
     }
 
-    private func requestInstall() async throws {
+    private func requestInstall(automatic: Bool) async throws {
         struct Nothing: Decodable {}
         if let running: [Nothing] = try await call("GET", "/api/apps/installing"), !running.isEmpty {
             throw Failure.message("atvloadly está instalando otra cosa. Prueba en unos minutos.")
@@ -124,6 +161,11 @@ final class Updater: ObservableObject {
         }
         guard let new = source.latest_build_id, !new.isEmpty, new != source.build_id else {
             throw Failure.message("atvloadly aún no ve la versión nueva. Prueba en unos minutos.")
+        }
+        if automatic {
+            // Las consultas anteriores tardan, y mientras tanto se puede haber puesto un vídeo.
+            guard !playing else { throw Failure.message("Se instalará la próxima vez que abras Butaca.") }
+            if let available { recordAttempt(available) }
         }
         let _: Nothing? = try await call("POST", "/api/apps/\(app.ID)/source/update",
                                          ["build_id": new, "filter": source.filter ?? ""])
