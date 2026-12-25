@@ -18,6 +18,8 @@ struct DetailView: View {
                 header
                 if isEpisodic { episodes }
             }
+            // Sin esto, con poco texto la ficha y su fondo se quedan estrechos.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 60)
         }
         .scrollClipDisabled()
