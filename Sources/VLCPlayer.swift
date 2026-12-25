@@ -6,18 +6,26 @@ struct VLCScreen: View {
     var source: MediaSource
     var target: PlayTarget
     var start: Double?
+    var ended: () -> Void
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var addons: AddonStore
+    @StateObject private var subtitles = ExternalSubtitles()
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
 
     var body: some View {
         VLCContainer(
-            source: source, title: target.title, start: start,
+            source: source, target: target, start: start, subtitles: subtitles,
             save: { library.record(target, position: $0, duration: $1) },
-            finish: { message in
-                if let message { error = message } else { dismiss() }
+            finish: { result in
+                switch result {
+                case .ended: ended()
+                case .closed: dismiss()
+                case .failed(let message): error = message
+                }
             }
         )
+        .task { await subtitles.load(source, target: target, addons: addons.addons) }
         .ignoresSafeArea()
         .alert("No se puede reproducir", isPresented: Binding(get: { error != nil }, set: { if !$0 { dismiss() } })) {
             Button("Volver") { dismiss() }
@@ -29,19 +37,20 @@ struct VLCScreen: View {
 
 private struct VLCContainer: UIViewControllerRepresentable {
     var source: MediaSource
-    var title: String
+    var target: PlayTarget
     var start: Double?
+    var subtitles: ExternalSubtitles
     var save: (Double, Double) -> Void
-    var finish: (String?) -> Void
+    var finish: (VLCController.Result) -> Void
 
     func makeUIViewController(context: Context) -> VLCController {
-        let controller = VLCController()
+        let controller = VLCController(subtitles: subtitles)
         controller.save = save
         controller.finish = finish
         if let url = source.url.flatMap({ URL(string: $0) }) {
-            controller.open(url, title: title, headers: source.behaviorHints?.proxyHeaders?.request ?? [:], start: start)
+            controller.open(url, source: source, target: target, start: start)
         } else {
-            DispatchQueue.main.async { finish("La fuente no es válida.") }
+            DispatchQueue.main.async { finish(.failed("La fuente no es válida.")) }
         }
         return controller
     }
@@ -59,9 +68,18 @@ private final class FocusView: UIView {
 /// Mando: pulsar o ⏯ pausa, izquierda −10 s, derecha +30 s, abajo audio y subtítulos, Menu sale.
 /// Se usan pulsaciones y no gestos para que rozar el mando no salte por el vídeo.
 final class VLCController: UIViewController {
+    enum Result: Equatable { case ended, closed, failed(String) }
+
     var save: ((Double, Double) -> Void)?
-    /// Con mensaje si ha fallado; sin él, si ha terminado o se quiere salir.
-    var finish: ((String?) -> Void)?
+    var finish: ((Result) -> Void)?
+
+    private let subtitles: ExternalSubtitles
+    private var isDubbed = false
+    private var isLive = false
+    private var languagesChosen = false
+    /// VLC avisa del tiempo unas pocas veces por segundo; entre avisos se calcula.
+    private var lastTick = Date()
+    private var subtitleTimer: Timer?
 
     let player = VLCMediaPlayer()
     private(set) var position = 0.0
@@ -78,9 +96,20 @@ final class VLCController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
     private var hideTask: Task<Void, Never>?
 
-    func open(_ url: URL, title: String, headers: [String: String], start: Double?) {
-        titleLabel.text = title
+    init(subtitles: ExternalSubtitles) {
+        self.subtitles = subtitles
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("No se usa desde un storyboard") }
+
+    func open(_ url: URL, source: MediaSource, target: PlayTarget, start: Double?) {
+        titleLabel.text = target.title
+        isDubbed = Spanish.isDubbed(source)
+        isLive = target.isLive
+        let headers = source.behaviorHints?.proxyHeaders?.request ?? [:]
         let media = VLCMedia(url: url)
+        media.addOption(":audio-language=spa,es")
         // VLC solo admite estas dos cabeceras.
         for (name, value) in headers {
             switch name.lowercased() {
@@ -103,6 +132,7 @@ final class VLCController: UIViewController {
         video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         video.isUserInteractionEnabled = false
         view.addSubview(video)
+        subtitles.view.fill(view)
 
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         timeLabel.font = .preferredFont(forTextStyle: .caption1)
@@ -142,6 +172,13 @@ final class VLCController: UIViewController {
             self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         player.drawable = video
         player.play()
+        subtitleTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let elapsed = self.player.isPlaying ? min(1, Date().timeIntervalSince(self.lastTick)) : 0
+                self.subtitles.update(time: self.position + elapsed)
+            }
+        }
         UIApplication.shared.isIdleTimerDisabled = true
         showOverlay()
     }
@@ -151,6 +188,7 @@ final class VLCController: UIViewController {
         closed = true
         persist()
         hideTask?.cancel()
+        subtitleTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
         UIApplication.shared.isIdleTimerDisabled = false
         player.delegate = nil
@@ -193,7 +231,7 @@ final class VLCController: UIViewController {
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.type == .menu }) {
-            report(nil)
+            report(.closed)
         } else {
             super.pressesEnded(presses, with: event)
         }
@@ -229,9 +267,41 @@ final class VLCController: UIViewController {
         }
     }
 
+    /// Audio en español si lo hay. Si no, subtítulos en español: los del vídeo o, si faltan, los de un addon.
+    private func chooseLanguages() {
+        let audio = audioTracks.filter { $0.index >= 0 }
+        guard !languagesChosen, !audio.isEmpty else { return }
+        languagesChosen = true
+        let playing = player.currentAudioTrackIndex
+        var current = audio.first { $0.index == playing }
+        if let best = Self.best(audio), Spanish.rank(best.name) > Spanish.rank(current?.name) {
+            player.currentAudioTrackIndex = best.index
+            current = best
+        }
+        guard !isLive else { return }
+        // VLC pone el idioma entre corchetes; si no está, el vídeo no lo indica.
+        let known = current?.name.contains("[") == true
+        let isSpanish = Spanish.rank(current?.name) > 0 || (!known && isDubbed)
+        if isSpanish {
+            player.currentVideoSubTitleIndex = Self.best(subtitleTracks, forced: true)?.index ?? -1
+        } else if let best = Self.best(subtitleTracks) {
+            player.currentVideoSubTitleIndex = best.index
+        } else {
+            subtitles.wantsSpanish = true
+        }
+    }
+
+    private static func best(_ tracks: [Track], forced: Bool = false) -> Track? {
+        let candidates = tracks.filter { track in
+            let name = track.name.lowercased()
+            return track.index >= 0 && Spanish.rank(name) > 0 && (name.contains("forced") || name.contains("forzad")) == forced
+        }
+        return candidates.max { Spanish.rank($0.name) < Spanish.rank($1.name) }
+    }
+
     private func showTracks() {
         let menu = UIAlertController(title: "Audio y subtítulos", message: nil, preferredStyle: .actionSheet)
-        let audio = audioTracks, subtitles = subtitleTracks
+        let audio = audioTracks, own = subtitleTracks
         if !audio.isEmpty {
             menu.addAction(UIAlertAction(title: "Audio", style: .default) { [weak self] _ in
                 guard let self else { return }
@@ -240,15 +310,42 @@ final class VLCController: UIViewController {
                 }
             })
         }
-        if !subtitles.isEmpty {
-            menu.addAction(UIAlertAction(title: "Subtítulos", style: .default) { [weak self] _ in
+        if !own.isEmpty {
+            menu.addAction(UIAlertAction(title: "Subtítulos del vídeo", style: .default) { [weak self] _ in
                 guard let self else { return }
-                self.choose("Subtítulos", subtitles, current: self.player.currentVideoSubTitleIndex) {
+                self.choose("Subtítulos del vídeo", own, current: self.player.currentVideoSubTitleIndex) {
                     self.player.currentVideoSubTitleIndex = $0
+                    self.subtitles.choose(nil)
                 }
             })
         }
+        if !subtitles.tracks.isEmpty {
+            menu.addAction(UIAlertAction(title: "Subtítulos de addons", style: .default) { [weak self] _ in
+                self?.showExternalSubtitles()
+            })
+        }
         if menu.actions.isEmpty { menu.message = "Este vídeo no tiene pistas para elegir." }
+        menu.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        present(menu, animated: true)
+    }
+
+    private func showExternalSubtitles() {
+        let menu = UIAlertController(title: "Subtítulos de addons", message: nil, preferredStyle: .actionSheet)
+        menu.addAction(UIAlertAction(title: subtitles.selected == nil ? "✓ Desactivados" : "Desactivados", style: .default) { [weak self] _ in
+            self?.subtitles.choose(nil)
+        })
+        for language in subtitles.languages {
+            let mark = language.tracks.contains { $0 == subtitles.selected } ? "✓ " : ""
+            menu.addAction(UIAlertAction(title: mark + language.name, style: .default) { [weak self] _ in
+                guard let self else { return }
+                let options = language.tracks.prefix(15).enumerated().map { Track(index: Int32($0.offset), name: "Opción \($0.offset + 1)") }
+                let current = language.tracks.firstIndex { $0 == self.subtitles.selected } ?? -1
+                self.choose(language.name, options, current: Int32(current)) {
+                    self.player.currentVideoSubTitleIndex = -1
+                    self.subtitles.choose(language.tracks[Int($0)])
+                }
+            })
+        }
         menu.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
         present(menu, animated: true)
     }
@@ -289,19 +386,21 @@ final class VLCController: UIViewController {
         lastSave = position
     }
 
-    private func report(_ message: String?) {
+    private func report(_ result: Result) {
         guard !reported, !closed else { return }
         reported = true
         persist()
-        finish?(message)
+        finish?(result)
     }
 
     private func timeChanged() {
         guard !closed, !reported else { return }
         position = Double(player.time.intValue) / 1000
         duration = Double(player.media?.length.intValue ?? 0) / 1000
+        lastTick = Date()
         spinner.stopAnimating()
         refresh()
+        chooseLanguages()
         if abs(position - lastSave) >= 15 { persist() }
     }
 
@@ -316,13 +415,13 @@ final class VLCController: UIViewController {
             UIApplication.shared.isIdleTimerDisabled = false
             showOverlay()
         case .error:
-            report("VLC no puede abrir esta fuente. Prueba con otra.")
+            report(.failed("VLC no puede abrir esta fuente. Prueba con otra."))
         case .ended:
             // VLC también dice "ended" si se corta la conexión a mitad.
             if duration > 0, position < duration * 0.92, duration - position > 5 {
-                report("La fuente ha dejado de responder. Prueba con otra.")
+                report(.failed("La fuente ha dejado de responder. Prueba con otra."))
             } else {
-                report(nil)
+                report(.ended)
             }
         default:
             break

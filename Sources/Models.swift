@@ -200,8 +200,9 @@ struct Video: Codable, Hashable, Identifiable {
     var episode: Int?
     var thumbnail: String?
     var overview: String?
+    var released: String?
 
-    enum CodingKeys: String, CodingKey { case id, title, season, episode, thumbnail, overview }
+    enum CodingKeys: String, CodingKey { case id, title, season, episode, thumbnail, overview, released }
     enum AltKeys: String, CodingKey { case name, number, description }
 
     init(from decoder: Decoder) throws {
@@ -213,6 +214,15 @@ struct Video: Codable, Hashable, Identifiable {
         episode = c.integer(.episode) ?? alt.integer(.number)
         thumbnail = c.text(.thumbnail)
         overview = c.text(.overview) ?? alt.text(.description)
+        released = c.text(.released)
+    }
+
+    var releaseDate: Date? {
+        guard let released else { return nil }
+        let format = ISO8601DateFormatter()
+        if let date = format.date(from: released) { return date }
+        format.formatOptions.insert(.withFractionalSeconds)
+        return format.date(from: released)
     }
 
     var label: String {
@@ -227,6 +237,20 @@ struct MediaSource: Decodable, Hashable {
         struct Proxy: Decodable, Hashable { var request: [String: String]? }
         var proxyHeaders: Proxy?
         var filename: String?
+        var bingeGroup: String?
+        var videoHash: String?
+        var videoSize: Int?
+
+        enum CodingKeys: String, CodingKey { case proxyHeaders, filename, bingeGroup, videoHash, videoSize }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            proxyHeaders = try? c.decode(Proxy.self, forKey: .proxyHeaders)
+            filename = c.text(.filename)
+            bingeGroup = c.text(.bingeGroup)
+            videoHash = c.text(.videoHash)
+            videoSize = c.integer(.videoSize)
+        }
     }
 
     var name: String?
@@ -237,9 +261,10 @@ struct MediaSource: Decodable, Hashable {
     var ytId: String?
     var externalUrl: String?
     var behaviorHints: Hints?
+    var subtitles: [SubtitleTrack]
 
     enum CodingKeys: String, CodingKey {
-        case name, title, description, url, infoHash, ytId, externalUrl, behaviorHints
+        case name, title, description, url, infoHash, ytId, externalUrl, behaviorHints, subtitles
     }
 
     init(from decoder: Decoder) throws {
@@ -252,6 +277,7 @@ struct MediaSource: Decodable, Hashable {
         ytId = c.text(.ytId)
         externalUrl = c.text(.externalUrl)
         behaviorHints = try? c.decode(Hints.self, forKey: .behaviorHints)
+        subtitles = c.lossyArray(SubtitleTrack.self, .subtitles)
     }
 
     /// Motivo por el que no se puede abrir con ningún reproductor, o nil si se puede intentar.
@@ -300,4 +326,5 @@ struct PlayTarget: Hashable {
     var title: String
 
     var key: String { "\(meta.type)|\(videoId)" }
+    var isLive: Bool { meta.type == "tv" }
 }

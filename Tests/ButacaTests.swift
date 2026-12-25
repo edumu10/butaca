@@ -79,53 +79,194 @@ final class ProtocolTests: XCTestCase {
     }
 }
 
-/// Reproduce de verdad un MKV corto con dos audios y subtítulos.
+/// Reproduce de verdad vídeos cortos con audio en inglés (primero) y en español, y subtítulos en español.
 @MainActor
-final class VLCTests: XCTestCase {
-    private func play(start: Double?) async throws -> (VLCController, [Double], String?) {
-        let url = try XCTUnwrap(Bundle(for: VLCTests.self).url(forResource: "prueba", withExtension: "mkv"))
-        let controller = VLCController()
-        var saved: [Double] = []
-        var message: String?
+final class PlaybackTests: XCTestCase {
+    private let target = PlayTarget(meta: Meta(id: "tt1", type: "movie", name: "Prueba"), videoId: "tt1", title: "Prueba")
+
+    private func fixture(_ name: String, _ ext: String) throws -> (URL, MediaSource) {
+        let url = try XCTUnwrap(Bundle(for: PlaybackTests.self).url(forResource: name, withExtension: ext))
+        let json = try JSONSerialization.data(withJSONObject: ["url": url.absoluteString])
+        return (url, try JSONDecoder().decode(MediaSource.self, from: json))
+    }
+
+    private struct Played {
+        var controller: VLCController
+        var subtitles: ExternalSubtitles
+        var saved: [Double]
+        var result: VLCController.Result?
+        var audio: String?
+        var subtitle: Int32?
+    }
+
+    private func play(_ name: String, start: Double? = nil) async throws -> Played {
+        let (url, source) = try fixture(name, "mkv")
+        let subtitles = ExternalSubtitles()
+        let controller = VLCController(subtitles: subtitles)
+        var played = Played(controller: controller, subtitles: subtitles, saved: [])
         let done = expectation(description: "termina")
-        controller.save = { position, _ in saved.append(position) }
-        controller.finish = { message = $0; done.fulfill() }
-        controller.open(url, title: "Prueba", headers: [:], start: start)
+        controller.save = { position, _ in played.saved.append(position) }
+        controller.finish = { played.result = $0; done.fulfill() }
+        controller.open(url, source: source, target: target, start: start)
 
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
-        var sawTracks = false
         let watch = Task { @MainActor in
             while !Task.isCancelled {
-                if controller.audioTracks.filter({ $0.index >= 0 }).count == 2,
-                   controller.subtitleTracks.contains(where: { $0.index >= 0 }) { sawTracks = true }
+                if controller.position > 1 {
+                    let index = controller.player.currentAudioTrackIndex
+                    if let track = controller.audioTracks.first(where: { $0.index == index }) { played.audio = track.name }
+                    played.subtitle = controller.player.currentVideoSubTitleIndex
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
         await fulfillment(of: [done], timeout: 60)
         watch.cancel()
-        XCTAssertTrue(sawTracks, "No se han visto las pistas de audio y subtítulos")
-        return (controller, saved, message)
+        controller.close()
+        return played
     }
 
-    func testPlaysMKV() async throws {
-        let (controller, saved, message) = try await play(start: nil)
-        XCTAssertNil(message)
-        XCTAssertEqual(controller.duration, 4, accuracy: 0.5)
-        XCTAssertGreaterThan(try XCTUnwrap(saved.last), 2)
-        controller.close()
+    func testVLCPicksSpanishAudio() async throws {
+        let played = try await play("prueba")
+        XCTAssertEqual(played.result, .ended)
+        XCTAssertEqual(played.controller.duration, 4, accuracy: 0.5)
+        XCTAssertGreaterThan(try XCTUnwrap(played.saved.last), 2)
+        XCTAssertGreaterThan(Spanish.rank(played.audio), 0, "Pista elegida: \(played.audio ?? "ninguna")")
+        XCTAssertEqual(played.subtitle, -1)
+        XCTAssertFalse(played.subtitles.wantsSpanish)
     }
 
-    func testResumesMKV() async throws {
-        let began = Date()
-        let (controller, saved, message) = try await play(start: 2)
-        XCTAssertNil(message)
-        XCTAssertGreaterThan(try XCTUnwrap(saved.first), 1.5)
-        print("Reanudado en 2 s; ha tardado \(Date().timeIntervalSince(began)) s")
-        controller.close()
+    func testVLCAsksForSubtitlesWhenNothingIsInSpanish() async throws {
+        let played = try await play("ingles")
+        XCTAssertEqual(played.result, .ended)
+        XCTAssertTrue(played.subtitles.wantsSpanish)
+    }
+
+    func testVLCResumes() async throws {
+        let played = try await play("prueba", start: 2)
+        XCTAssertEqual(played.result, .ended)
+        XCTAssertGreaterThan(try XCTUnwrap(played.saved.first), 1.5)
+    }
+
+    func testApplePicksSpanishAudio() async throws {
+        let (_, source) = try fixture("prueba", "mp4")
+        let subtitles = ExternalSubtitles()
+        let model = PlayerModel()
+        model.open(source, target: target, start: nil, subtitles: subtitles) { _, _ in }
+        defer { model.close() }
+        for _ in 0..<100 where model.player.rate == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertNil(model.error)
+        let item = try XCTUnwrap(model.player.currentItem)
+        let loaded = try await item.asset.loadMediaSelectionGroup(for: .audible)
+        let group = try XCTUnwrap(loaded)
+        XCTAssertEqual(group.options.count, 2)
+        let option = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: group))
+        XCTAssertGreaterThan(Spanish.rank(option.extendedLanguageTag), 0)
+        XCTAssertFalse(subtitles.wantsSpanish)
+    }
+}
+
+final class LanguageTests: XCTestCase {
+    private func source(_ title: String) throws -> MediaSource {
+        try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["title": title, "url": "https://a.com/1"]))
+    }
+
+    func testSpanishRank() {
+        for text in ["spa", "es", "es-ES", "Track 2 - [Spanish]", "Castellano"] { XCTAssertEqual(Spanish.rank(text), 2, text) }
+        for text in ["es-419", "es-MX", "Latino", "Latin American Spanish"] { XCTAssertEqual(Spanish.rank(text), 1, text) }
+        for text in ["eng", "Latin", "pt-BR", "Desserts", nil] { XCTAssertEqual(Spanish.rank(text), 0) }
+    }
+
+    func testDubbedSources() throws {
+        XCTAssertTrue(Spanish.isDubbed(try source("Peli 1080p Castellano")))
+        XCTAssertFalse(Spanish.isDubbed(try source("Peli 1080p VOSE Castellano")))
+        XCTAssertFalse(Spanish.isDubbed(try source("Movie 1080p English")))
+    }
+
+    func testParsesSubtitles() {
+        let srt = "\u{FEFF}1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hola</i>\r\n¿qué tal?\r\n\r\n2\r\n01:00:00,000 --> 01:00:01,000\r\n{\\an8}Adiós &amp; fin\r\n"
+        XCTAssertEqual(Cue.parse(Data(srt.utf8)), [
+            Cue(start: 1.5, end: 3, text: "Hola\n¿qué tal?"), Cue(start: 3600, end: 3601, text: "Adiós & fin")])
+        XCTAssertEqual(Cue.parse(srt.replacingOccurrences(of: "\u{FEFF}", with: "").data(using: .windowsCP1252)!).first?.text, "Hola\n¿qué tal?")
+        XCTAssertEqual(Cue.parse(Data("WEBVTT\n\n00:02.000 --> 00:03.500 line:90%\nHola\n".utf8)), [Cue(start: 2, end: 3.5, text: "Hola")])
+        XCTAssertTrue(Cue.parse(Data("<html>".utf8)).isEmpty)
+    }
+}
+
+/// Addon de mentira con subtítulos y dos episodios.
+private final class FakeSeries: URLProtocol {
+    static let bodies = [
+        "/manifest.json": #"{"id":"s","name":"S","version":"1","types":["series"],"resources":["meta","subtitles"],"catalogs":[]}"#,
+        "/subtitles/series/tt1:1:1/filename=a.mkv.json": #"{"subtitles":[{"id":"1","url":"https://serie.test/en.srt","lang":"eng"},{"id":"2","url":"https://serie.test/lat.srt","lang":"es-419"},{"id":"3","url":"https://serie.test/es.srt","lang":"spa"}]}"#,
+        "/es.srt": "1\n00:00:01,000 --> 00:00:02,000\nHola\n",
+        "/meta/series/tt1.json": #"{"meta":{"id":"tt1","type":"series","name":"Serie","videos":[{"id":"tt1:2:1","title":"Vuelta","season":2,"episode":1},{"id":"tt1:1:1","title":"Uno","season":1,"episode":1},{"id":"tt1:0:1","season":0,"episode":1}]}}"#
+    ]
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "serie.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body = Self.bodies[request.url!.path]
+        let response = HTTPURLResponse(url: request.url!, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((body ?? "").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor
+final class SeriesTests: XCTestCase {
+    private let target = PlayTarget(meta: Meta(id: "tt1", type: "series", name: "Serie"), videoId: "tt1:1:1", title: "Uno")
+
+    override func setUp() async throws { URLProtocol.registerClass(FakeSeries.self) }
+    override func tearDown() async throws { URLProtocol.unregisterClass(FakeSeries.self) }
+
+    private func source(_ json: String) throws -> MediaSource { try JSONDecoder().decode(MediaSource.self, from: Data(json.utf8)) }
+
+    func testExternalSubtitlesInSpanish() async throws {
+        let addon = try await AddonClient.addon(from: "https://serie.test")
+        let subtitles = ExternalSubtitles()
+        await subtitles.load(try source(#"{"url":"https://a.com/1","behaviorHints":{"filename":"a.mkv"}}"#), target: target, addons: [addon])
+        XCTAssertEqual(subtitles.languages.map(\.name).prefix(2), ["Español", "Español latino"])
+        XCTAssertNil(subtitles.selected, "Solo se activan si hacen falta")
+
+        subtitles.wantsSpanish = true
+        for _ in 0..<50 where subtitles.view.text == nil {
+            try await Task.sleep(for: .milliseconds(50))
+            subtitles.update(time: 1.5)
+        }
+        XCTAssertEqual(subtitles.view.text, "Hola")
+        subtitles.update(time: 2.5)
+        XCTAssertNil(subtitles.view.text)
+    }
+
+    func testNextEpisode() async throws {
+        let addon = try await AddonClient.addon(from: "https://serie.test")
+        let next = await NextEpisode.target(after: target, addons: [addon])
+        XCTAssertEqual(next?.videoId, "tt1:2:1")
+        XCTAssertEqual(next?.title, "Serie 2x01 · Vuelta")
+        let last = await NextEpisode.target(after: try XCTUnwrap(next), addons: [addon])
+        XCTAssertNil(last)
+    }
+
+    func testSkipsUnreleasedEpisode() throws {
+        let meta = try JSONDecoder().decode(Meta.self, from: Data(#"{"id":"x","type":"series","videos":[{"id":"a","episode":1},{"id":"b","episode":2,"released":"2026-01-02T00:00:00.000Z"}]}"#.utf8))
+        let release = try XCTUnwrap(meta.videos[1].releaseDate)
+        XCTAssertNil(meta.episode(after: "a", now: release.addingTimeInterval(-60)))
+        XCTAssertEqual(meta.episode(after: "a", now: release.addingTimeInterval(60))?.id, "b")
+    }
+
+    func testEquivalentSource() throws {
+        let watched = try source(#"{"name":"HD","url":"https://a.com/1","behaviorHints":{"bingeGroup":"g"}}"#)
+        let sameName = try source(#"{"name":"HD","url":"https://a.com/2"}"#)
+        let sameGroup = try source(#"{"name":"Otra","url":"https://a.com/3","behaviorHints":{"bingeGroup":"g"}}"#)
+        let torrent = try source(#"{"name":"HD","infoHash":"x","behaviorHints":{"bingeGroup":"g"}}"#)
+        XCTAssertEqual(watched.equivalent(in: [torrent, sameName, sameGroup]), sameGroup)
+        XCTAssertEqual(watched.equivalent(in: [torrent, sameName]), sameName)
+        XCTAssertNil(watched.equivalent(in: [torrent]))
     }
 }
 

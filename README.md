@@ -13,6 +13,8 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 - Addons desde el navegador: con la app abierta, entra en `http://IP-DEL-APPLE-TV:8080`
 - Aviso de versiones nuevas y botón para instalarlas con atvloadly (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
+- Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT)
+- Siguiente episodio automático, con cuenta atrás
 - Reproductor nativo de Apple para HLS, MP4 y MOV
 - VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
 
@@ -20,7 +22,6 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 
 - No reproduce torrents ni YouTube.
 - Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
-- Aún no carga subtítulos externos de addons, solo los incluidos en el vídeo.
 - La página de addons no pide contraseña: cualquiera en la red de casa puede usarla. No abras
   el puerto 8080 en el router. Las direcciones completas no se muestran, porque pueden llevar claves.
 - Permite conexiones HTTP sin cifrar, porque muchos addons domésticos las usan.

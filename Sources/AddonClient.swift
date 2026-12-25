@@ -38,6 +38,14 @@ enum AddonClient {
         }
     }
 
+    private struct Subtitles: Decodable {
+        var subtitles: [SubtitleTrack]
+        enum CodingKeys: String, CodingKey { case subtitles }
+        init(from decoder: Decoder) throws {
+            subtitles = try decoder.container(keyedBy: CodingKeys.self).lossyArray(SubtitleTrack.self, .subtitles)
+        }
+    }
+
     // MARK: URLs
 
     /// Acepta `stremio://…`, direcciones sin esquema y con o sin `/manifest.json`.
@@ -107,6 +115,10 @@ enum AddonClient {
 
     static func meta(_ addon: Addon, type: String, id: String) async throws -> Meta {
         try await get(Self.url(base: addon.base, resource: "meta", type: type, id: id), as: MetaResponse.self).meta
+    }
+
+    static func subtitles(_ addon: Addon, type: String, id: String, extra: [(String, String)]) async throws -> [SubtitleTrack] {
+        try await get(Self.url(base: addon.base, resource: "subtitles", type: type, id: id, extra: extra), as: Subtitles.self).subtitles
     }
 
     static func streams(_ addon: Addon, type: String, id: String) async throws -> [MediaSource] {
