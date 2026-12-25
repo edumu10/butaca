@@ -255,3 +255,76 @@ final class AddonServerTests: XCTestCase {
         XCTAssertTrue(byIP.isLocal)
     }
 }
+
+/// GitHub y atvloadly de mentira.
+private final class FakeUpdates: URLProtocol {
+    static var replies: [String: String] = [:]
+    static var requests: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool {
+        ["api.github.com", "192.168.8.165"].contains(request.url?.host ?? "")
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let path = request.url!.path
+        Self.requests.append("\(request.httpMethod ?? "") \(path)")
+        let body = Self.replies[path]
+        let response = HTTPURLResponse(url: request.url!, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((body ?? "").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor
+final class UpdaterTests: XCTestCase {
+    private let github = "/repos/edumu10/butaca/releases/latest"
+    private let update = "POST /api/apps/7/source/update"
+
+    override func setUp() async throws {
+        URLProtocol.registerClass(FakeUpdates.self)
+        FakeUpdates.requests = []
+        FakeUpdates.replies = [
+            github: #"{"tag_name":"v0.4.0-12"}"#,
+            "/api/apps/installing": #"{"code":200,"msg":"","data":[]}"#,
+            "/api/apps/7/source/update": #"{"code":200,"data":{"status":"installing","version":"0.4.0"}}"#
+        ]
+    }
+
+    override func tearDown() async throws { URLProtocol.unregisterClass(FakeUpdates.self) }
+
+    private func track(latest: String) {
+        FakeUpdates.replies["/api/sources/check"] = #"""
+        {"code":200,"data":[{"ID":3,"bundle_identifier":"otra.app","source":{"kind":""}},
+         {"ID":7,"bundle_identifier":"app.butaca.tv","source":{"kind":"github","filter":"","build_id":"a","latest_build_id":"\#(latest)"}}]}
+        """#
+    }
+
+    func testDetectsOnlyNewerBuilds() async {
+        let old = Updater(version: "0.3.0", build: 9)
+        await old.check()
+        XCTAssertEqual(old.available, Updater.Release(tag: "v0.4.0-12"))
+        let current = Updater(version: "0.4.0", build: 12)
+        await current.check()
+        XCTAssertNil(current.available)
+        XCTAssertEqual(current.message, "Ya tienes la última versión.")
+        XCTAssertNil(Updater.Release(tag: "beta"))
+    }
+
+    func testInstallsThroughAtvloadlyAndQuits() async {
+        track(latest: "b")
+        var quits = 0
+        await Updater(version: "0.3.0", build: 9, quit: { quits += 1 }).install()
+        XCTAssertTrue(FakeUpdates.requests.contains(update))
+        XCTAssertEqual(quits, 1)
+    }
+
+    func testStaysOpenWhenThereIsNothingToInstall() async {
+        track(latest: "")
+        let updater = Updater(version: "0.3.0", build: 9, quit: { XCTFail("No debe cerrarse") })
+        await updater.install()
+        XCTAssertFalse(FakeUpdates.requests.contains(update))
+        XCTAssertNotNil(updater.message)
+        XCTAssertFalse(updater.busy)
+    }
+}

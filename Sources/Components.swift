@@ -98,3 +98,26 @@ extension Array {
         return filter { seen.insert($0[keyPath: key]).inserted }
     }
 }
+
+/// Botón de actualizar, con confirmación porque cierra la app.
+struct UpdateButton: View {
+    var release: Updater.Release
+    @EnvironmentObject private var updater: Updater
+    @State private var asking = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Button { asking = true } label: {
+                Label("Actualizar a la versión \(release.version)", systemImage: "arrow.down.circle")
+            }
+            .disabled(updater.busy)
+            if let message = updater.message { Text(message).font(.callout) }
+        }
+        .alert("¿Actualizar Butaca?", isPresented: $asking) {
+            Button("Actualizar") { Task { await updater.install() } }
+            Button("Ahora no", role: .cancel) {}
+        } message: {
+            Text("Se cerrará mientras atvloadly instala la versión \(release.version). Tarda un par de minutos.")
+        }
+    }
+}

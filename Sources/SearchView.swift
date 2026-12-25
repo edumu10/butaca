@@ -89,6 +89,7 @@ struct LibraryView: View {
 struct AddonsView: View {
     @EnvironmentObject private var store: AddonStore
     @EnvironmentObject private var server: AddonServer
+    @EnvironmentObject private var updater: Updater
     @State private var address = ""
     @State private var busy = false
     @State private var error: String?
@@ -123,6 +124,13 @@ struct AddonsView: View {
                 }
                 Text("Pulsa un addon para quitarlo. Butaca no aloja ni incluye vídeos: el contenido depende de los addons que añadas.")
                     .font(.caption).foregroundStyle(.secondary)
+                Text("Butaca \(updater.version) (\(updater.build))").font(.headline).padding(.top, 20)
+                if let release = updater.available {
+                    UpdateButton(release: release)
+                } else {
+                    Button("Buscar actualización") { Task { await updater.check() } }.disabled(updater.busy)
+                    if let message = updater.message { Text(message).font(.callout) }
+                }
             }
             .padding(.vertical, 40)
         }

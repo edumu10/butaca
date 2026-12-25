@@ -43,6 +43,7 @@ func loadRows(_ refs: [CatalogRef], extra: [(String, String)] = [],
 struct HomeView: View {
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var updater: Updater
     @State private var rows: [HomeRow] = []
     @State private var loadedKey: LoadKey?
     @State private var failures = 0
@@ -58,6 +59,7 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 60) {
+                if let release = updater.available { UpdateButton(release: release) }
                 if !library.continueWatching.isEmpty { continueShelf }
                 ForEach(rows) { row in
                     Shelf(title: row.title, subtitle: row.ref.addon.manifest.name) {

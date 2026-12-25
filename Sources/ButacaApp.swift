@@ -6,6 +6,7 @@ struct ButacaApp: App {
     @StateObject private var addons: AddonStore
     @StateObject private var library = LibraryStore()
     @StateObject private var server: AddonServer
+    @StateObject private var updater = Updater()
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -22,9 +23,13 @@ struct ButacaApp: App {
                 .environmentObject(addons)
                 .environmentObject(library)
                 .environmentObject(server)
+                .environmentObject(updater)
                 .onChange(of: phase, initial: true) { _, phase in
                     // tvOS corta la conexión al suspender la app, así que se abre de nuevo al volver.
-                    if phase == .active { server.start() } else if phase == .background { server.stop() }
+                    if phase == .active {
+                        server.start()
+                        Task { await updater.checkQuietly() }
+                    } else if phase == .background { server.stop() }
                 }
                 .preferredColorScheme(.dark)
                 .task {

@@ -11,6 +11,7 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 - Búsqueda en todos los addons
 - Fichas con temporadas y episodios
 - Addons desde el navegador: con la app abierta, entra en `http://IP-DEL-APPLE-TV:8080`
+- Aviso de versiones nuevas y botón para instalarlas con atvloadly (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
 - Reproductor nativo de Apple para HLS, MP4 y MOV
 - VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
