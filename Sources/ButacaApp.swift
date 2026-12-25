@@ -63,9 +63,9 @@ private struct ApprovalAlert: ViewModifier {
         // No se responde al cerrarse la alerta, porque eso ocurre antes de saber qué botón se ha pulsado.
         content.alert(server.approval?.title ?? "", isPresented: Binding(get: { server.approval != nil }, set: { _ in }),
                       presenting: server.approval) { approval in
-            Button(approval.button) { server.decide(true, approval.id) }
-            Button("No", role: .cancel) { server.decide(false, approval.id) }
-                .keyboardShortcut(.defaultAction)  // Que una pulsación perdida no acepte.
+            // «No» va primero para que tenga el foco: una pulsación perdida no debe aceptar.
+            Button("No") { server.decide(false, approval.id) }
+            Button(approval.button, role: .destructive) { server.decide(true, approval.id) }
         } message: { Text($0.message) }
     }
 }

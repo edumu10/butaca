@@ -73,14 +73,14 @@ final class DiagTests: XCTestCase {
         shot("inicio3")
         var copy = Data()
         ask("/api/backup", Data("{}".utf8)) { _, _ in }
-        Thread.sleep(forTimeInterval: 3); shot("permiso")
+        Thread.sleep(forTimeInterval: 3); shot("permiso"); press(.menu, wait: 2); shot("permiso-menu")
         press(.select, wait: 3); shot("denegado")
         ask("/api/backup", Data("{}".utf8)) { _, d in copy = d }
         Thread.sleep(forTimeInterval: 3)
-        go("Permitir", .right, max: 2); press(.select, wait: 3); shot("permitido")
+        press(.right); go("Permitir", .left, max: 2); press(.select, wait: 3); shot("permitido")
         print("error: (informativo) copia", copy.count, String(decoding: copy, as: UTF8.self).contains("9000"))
         ask("/api/restore", copy) { _, _ in }
         Thread.sleep(forTimeInterval: 3); shot("restaurar")
-        go("Restaurar", .right, max: 2); press(.select, wait: 5); shot("restaurado")
+        press(.right); go("Restaurar", .left, max: 2); press(.select, wait: 5); shot("restaurado")
     }
 }
