@@ -31,40 +31,20 @@ final class DiagTests: XCTestCase {
         shot("ficha")
     }
 
-    func test1Directo() {
-        open("Shawshank")
-        go("Reproducir", .left, max: 3)
-        press(.select, wait: 1.2); shot("buscando")
-        Thread.sleep(forTimeInterval: 10); shot("directo")
-        press(.select, wait: 1); press(.up, wait: 1); shot("controles")
-        press(.select, wait: 1.5); shot("subs-apple")
-        press(.down, wait: 1); press(.select, wait: 1.5); shot("subs-apple2")
-        press(.down, wait: 1); press(.select, wait: 1.5); shot("subs-apple3")
-        for _ in 0..<4 where !focused("MP4") && !focused("Torrentio") && !focused("Selection") { press(.menu, wait: 2) }
-        shot("lista")
-    }
-
-    func test2Sugar() {
-        open("Sugar")
-        go("Temporada", .down); shot("temporadas")
-        go("Temporada 2", .right)
-        press(.select, wait: 2); shot("temporada2")
-        press(.down, wait: 2); shot("episodios2")
-    }
-
-    func test3Barra() {
-        open("Shawshank")
-        go("Fuentes", .right)
-        press(.select, wait: 4)
-        go("MKV", .down)
-        press(.select, wait: 10)
-        XCUIRemote.shared.press(.right, forDuration: 3); Thread.sleep(forTimeInterval: 0.5); shot("barra")
-        press(.left, wait: 0.7); shot("barra-ajuste")
-        press(.select, wait: 2); shot("barra-ir")
-        XCUIRemote.shared.press(.left, forDuration: 2); Thread.sleep(forTimeInterval: 0.5); shot("barra-atras")
-        press(.menu, wait: 1); shot("barra-cancelada")
-        print("error: estado tras cancelar", app.state.rawValue)
-        press(.menu, wait: 3); shot("vuelta-lista")
-        print("error: estado tras salir", app.state.rawValue)
+    func test1Plataformas() {
+        app.launch()
+        Thread.sleep(forTimeInterval: 12); shot("inicio")
+        go("Netflix", .down); shot("plataformas")
+        press(.select, wait: 8); shot("netflix")
+        press(.down, wait: 1.5); press(.right, wait: 1.5); shot("netflix2")
+        press(.down, wait: 1.5); shot("netflix-series")
+        press(.select, wait: 6); shot("ficha")
+        press(.menu, wait: 2); press(.menu, wait: 2); shot("vuelta")
+        for name in ["Apple TV+", "HBO Max", "Prime Video", "Disney+", "Movistar", "SkyShowtime"] {
+            go(name, .right)
+            press(.select, wait: 7); shot(name.filter(\.isLetter))
+            press(.menu, wait: 2)
+        }
+        shot("fila-final")
     }
 }

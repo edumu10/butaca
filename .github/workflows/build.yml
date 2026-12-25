@@ -12,16 +12,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  datos:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: |
-          python3 Diag/jw.py || true
-          C=$(jq -rn '{language:"es-ES",strictRegionFilter:"true",returnImdbId:"true"}|tojson|@uri')
-          for t in movie series; do for p in nfx atp hbm amp dnp sst; do for h in https://tmdb.elfhosted.com https://tmdb-stable.creepso.com; do
-            echo "== $h $t $p"; curl -sL -m 30 "$h/$C/catalog/$t/streaming.$p.json" | jq -c '[.metas[]|[.id,.name,.releaseInfo]]' | head -c 700; echo
-          done; done; done
   tvos:
     # Runner estándar: gratis en repositorios públicos. No usar los "-large" ni "-xlarge".
     runs-on: macos-latest

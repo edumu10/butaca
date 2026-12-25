@@ -22,6 +22,7 @@ struct RemoteImage: View {
 struct PosterCard: View {
     static let width: CGFloat = 220
     var meta: Meta
+    var caption: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -37,6 +38,7 @@ struct PosterCard: View {
                 .lineLimit(1)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
+            if let caption { Text(caption).font(.caption2).lineLimit(1).foregroundStyle(.secondary) }
         }
         .frame(width: Self.width)
     }
