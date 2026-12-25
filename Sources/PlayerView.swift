@@ -392,7 +392,7 @@ final class PlayerModel: ObservableObject {
 
     // MARK: Idioma
 
-    /// Audio en español si lo hay. Si no, subtítulos en español: los del vídeo o, si faltan, los de un addon.
+    /// Audio en español si lo hay. Si no, subtítulos en español (del vídeo o de un addon) y, si faltan, en inglés.
     private func chooseLanguages(source: MediaSource, target: PlayTarget) async {
         guard let item = player.currentItem else { return }
         let asset = item.asset
@@ -412,7 +412,7 @@ final class PlayerModel: ObservableObject {
         } else if let legible, let best = Self.best(legible), Self.names(best).contains(where: { Spanish.rank($0) > 0 }) {
             item.select(best, in: legible)
         } else {
-            if !known.isEmpty, !known.contains(where: Language.isEnglish) {
+            if !known.isEmpty {
                 subtitles?.fallback = { [weak self] in
                     if let legible, let english = Self.best(legible) {
                         item.select(english, in: legible)

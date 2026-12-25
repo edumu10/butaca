@@ -146,6 +146,13 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(played.subtitles.wantsSpanish)
     }
 
+    func testVLCHidesOtherSubtitleLanguages() {
+        let names = ["Desactivado", "Track 1 - [English]", "FORCED - [Italian]", "Track 3 - [Italian]", "Track 4"]
+        let tracks = names.enumerated().map { VLCController.Track(index: Int32($0.offset) - 1, name: $0.element) }
+        XCTAssertEqual(VLCController.wanted(tracks, current: -1).map(\.name), ["Desactivado", "Track 1 - [English]", "Track 4"])
+        XCTAssertEqual(VLCController.wanted(tracks, current: 1).count, 4)
+    }
+
     func testVLCResumes() async throws {
         let played = try await play("prueba", start: 2)
         XCTAssertEqual(played.result, .ended)

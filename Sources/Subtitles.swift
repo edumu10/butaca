@@ -122,14 +122,16 @@ final class ExternalSubtitles: ObservableObject {
 
     private var cues: [Cue] = []
     private var chosenByHand = false
+    /// Addons consultados: dan nombre al menú aunque no encuentren nada.
+    private var asked: [String] = []
     private var finished = false
-    /// Qué hacer si no hay ninguno en español. Lo pone el reproductor cuando el audio tampoco está en inglés.
+    /// Qué hacer si no hay ninguno en español. Lo pone el reproductor cuando sabe el idioma del audio.
     var fallback: (() -> Void)?
     /// Lo activa el reproductor si ni el audio ni los subtítulos del vídeo están en español.
     var wantsSpanish = false { didSet { selectAutomatically() } }
 
     var title: String {
-        let origins = tracks.compactMap(\.origin).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let origins = (tracks.isEmpty ? asked : tracks.compactMap(\.origin)).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return origins.isEmpty ? "Subtítulos externos" : origins.joined(separator: ", ")
     }
 
@@ -153,6 +155,7 @@ final class ExternalSubtitles: ObservableObject {
         if let name = hints?.filename { extra.append(("filename", name)) }
         add(found)
         let able = addons.filter { $0.manifest.supports("subtitles", type: target.meta.type, id: target.videoId) }
+        asked = able.map(\.manifest.name)
         await withTaskGroup(of: [SubtitleTrack].self) { [extra] group in
             for addon in able {
                 group.addTask {

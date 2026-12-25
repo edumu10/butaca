@@ -267,7 +267,12 @@ final class VLCController: UIViewController {
         }
     }
 
-    /// Audio en español si lo hay. Si no, subtítulos en español: los del vídeo o, si faltan, los de un addon.
+    /// Solo español e inglés, más las pistas que no indican idioma y la que esté puesta.
+    static func wanted(_ tracks: [Track], current: Int32) -> [Track] {
+        tracks.filter { $0.index < 0 || $0.index == current || !$0.name.contains("[") || Language.rank($0.name) > 0 }
+    }
+
+    /// Audio en español si lo hay. Si no, subtítulos en español (del vídeo o de un addon) y, si faltan, en inglés.
     private func chooseLanguages() {
         let audio = audioTracks.filter { $0.index >= 0 }
         guard !languagesChosen, !audio.isEmpty else { return }
@@ -289,7 +294,7 @@ final class VLCController: UIViewController {
             player.currentVideoSubTitleIndex = best.index
         } else {
             player.currentVideoSubTitleIndex = -1
-            if known, !Language.isEnglish(current?.name) {
+            if known {
                 subtitles.fallback = { [weak self] in
                     guard let self else { return }
                     if let english = Self.best(self.subtitleTracks) {
@@ -313,7 +318,7 @@ final class VLCController: UIViewController {
 
     private func showTracks() {
         let menu = UIAlertController(title: "Audio y subtítulos", message: nil, preferredStyle: .actionSheet)
-        let audio = audioTracks, own = subtitleTracks
+        let audio = audioTracks, own = Self.wanted(subtitleTracks, current: player.currentVideoSubTitleIndex)
         if !audio.isEmpty {
             menu.addAction(UIAlertAction(title: "Audio", style: .default) { [weak self] _ in
                 guard let self else { return }
@@ -322,7 +327,7 @@ final class VLCController: UIViewController {
                 }
             })
         }
-        if !own.isEmpty {
+        if own.contains(where: { $0.index >= 0 }) {
             menu.addAction(UIAlertAction(title: "Subtítulos del vídeo", style: .default) { [weak self] _ in
                 guard let self else { return }
                 self.choose("Subtítulos del vídeo", own, current: self.player.currentVideoSubTitleIndex) {

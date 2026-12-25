@@ -14,7 +14,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Aviso de versiones nuevas y botón para instalarlas con atvloadly (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
 - Fuentes en una pestaña por addon: primero Wolfmax, luego español, inglés y mejor calidad; oculta otros idiomas
-- Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT)
+- Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay
 - Siguiente episodio automático, con cuenta atrás
 - Reproductor nativo de Apple para HLS, MP4 y MOV
 - VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
