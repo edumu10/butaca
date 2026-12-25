@@ -617,3 +617,27 @@ final class SpanishTextsTests: XCTestCase {
         XCTAssertNil(RankedSource.best(in: [(a, try ranked(["Peli 2160p Italian"]))]), "Los demás idiomas no se abren solos")
     }
 }
+
+final class PlatformTests: XCTestCase {
+    func testReadsNewReleases() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-24T23:30:00Z"))
+        // En Madrid ya es día 25.
+        XCTAssertTrue(NewReleases.query([now]).contains(#"date: "2026-12-25""#))
+        let json = #"""
+        {"data":{"d0":{"edges":[
+          {"node":{"__typename":"Season","content":{"seasonNumber":6,"originalReleaseYear":2026,"posterUrl":"/poster/1/{profile}/a.{format}"},
+            "show":{"content":{"title":"Emily en París","originalTitle":"Emily in Paris","externalIds":{"imdbId":"tt8962124"}}}}},
+          {"node":{"__typename":"Movie","content":{"title":"Vieja","originalReleaseYear":2004,"externalIds":{"imdbId":"tt1"}}}},
+          {"node":{"__typename":"Movie","content":{"title":"Sin ficha","originalReleaseYear":2026,"externalIds":{"imdbId":null}}}},
+          {"node":{"__typename":"Movie","content":{"title":"Nueva","originalTitle":"Nueva","originalReleaseYear":2026,"externalIds":{"imdbId":"tt2"}}}}]},
+         "d1":null}}
+        """#
+        let found = try NewReleases.parse(Data(json.utf8), days: [now, now.addingTimeInterval(-86_400)])
+        XCTAssertEqual(found.map(\.meta.key), ["series|tt8962124", "movie|tt2"])
+        XCTAssertEqual(found[0].meta.originalName, "Emily in Paris")
+        XCTAssertEqual(found[0].meta.poster, "https://images.justwatch.com/poster/1/s332/a.jpg")
+        XCTAssertTrue(found[0].caption.hasPrefix("25 dic"), found[0].caption)
+        XCTAssertTrue(found[0].caption.hasSuffix("Temporada 6"))
+        XCTAssertNil(found[1].meta.originalName)
+    }
+}

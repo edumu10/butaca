@@ -8,6 +8,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 ## Qué hace
 
 - Portada con los catálogos de tus addons, géneros y paginación
+- Lo último de Netflix, Apple TV+, HBO Max, Prime Video, Disney+, Movistar Plus+ y SkyShowtime en España
 - Búsqueda en todos los addons
 - Fichas en español con temporadas y episodios
 - Reproducir abre directamente la mejor fuente; al salir del vídeo queda la lista por si se quiere otra
@@ -30,6 +31,8 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Los textos en español son de [TMDB](https://www.themoviedb.org). Se piden a dos copias públicas de su addon de
   Stremio (`SpanishTexts.swift`), que reciben el identificador de cada título que abres. Si no responden, salen en inglés.
   Este producto usa la API de TMDB, pero no está avalado ni certificado por TMDB.
+- Los estrenos por plataforma salen de la consulta que usa la web de [JustWatch](https://www.justwatch.com/es), que no
+  está documentada y puede dejar de funcionar. Butaca no tiene relación con JustWatch ni con las plataformas.
 - Permite conexiones HTTP sin cifrar, porque muchos addons domésticos las usan.
 
 ## Compilar

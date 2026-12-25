@@ -60,6 +60,7 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 60) {
                 if let release = updater.available { UpdateButton(release: release) }
+                PlatformShelf()
                 if !library.continueWatching.isEmpty { continueShelf }
                 ForEach(rows) { row in
                     Shelf(title: row.title, subtitle: row.ref.addon.manifest.name) {
