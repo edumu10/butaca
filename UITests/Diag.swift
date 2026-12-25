@@ -23,7 +23,7 @@ final class DiagTests: XCTestCase {
     }
     private func open(_ name: String) {
         app.launch()
-        Thread.sleep(forTimeInterval: 7)
+        Thread.sleep(forTimeInterval: 14)
         shot("inicio")
         go("Shawshank", .down)
         go(name, .right)
@@ -33,14 +33,14 @@ final class DiagTests: XCTestCase {
 
     func test1Directo() {
         open("Shawshank")
-        go("Reproducir", .left)
+        go("Reproducir", .left, max: 3)
         press(.select, wait: 1.2); shot("buscando")
         Thread.sleep(forTimeInterval: 10); shot("directo")
         press(.select, wait: 1); press(.up, wait: 1); shot("controles")
         press(.select, wait: 1.5); shot("subs-apple")
         press(.down, wait: 1); press(.select, wait: 1.5); shot("subs-apple2")
         press(.down, wait: 1); press(.select, wait: 1.5); shot("subs-apple3")
-        for _ in 0..<4 where !app.buttons["Volver a buscar"].exists { press(.menu, wait: 2) }
+        for _ in 0..<4 where !focused("MP4") && !focused("Torrentio") && !focused("Selection") { press(.menu, wait: 2) }
         shot("lista")
     }
 
@@ -63,5 +63,8 @@ final class DiagTests: XCTestCase {
         press(.select, wait: 2); shot("barra-ir")
         XCUIRemote.shared.press(.left, forDuration: 2); Thread.sleep(forTimeInterval: 0.5); shot("barra-atras")
         press(.menu, wait: 1); shot("barra-cancelada")
+        print("error: estado tras cancelar", app.state.rawValue)
+        press(.menu, wait: 3); shot("vuelta-lista")
+        print("error: estado tras salir", app.state.rawValue)
     }
 }

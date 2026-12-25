@@ -167,6 +167,10 @@ final class VLCController: UIViewController {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         view.addGestureRecognizer(pan)
+        // Con un gesto propio, tvOS da la pulsación por atendida y no cierra la app.
+        let menu = UITapGestureRecognizer(target: self, action: #selector(menuPressed))
+        menu.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        view.addGestureRecognizer(menu)
         spinner.startAnimating()
         refresh()
     }
@@ -231,7 +235,7 @@ final class VLCController: UIViewController {
                 cancelScrub()
                 showTracks()
             case .upArrow: showOverlay()
-            case .menu: break // Se atiende al soltar, para que no lo reciba también la pantalla de debajo.
+            case .menu: break // Lo atiende `menuPressed`.
             default: continue
             }
             rest.remove(press)
@@ -241,11 +245,12 @@ final class VLCController: UIViewController {
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         holdTask?.cancel()
-        if presses.contains(where: { $0.type == .menu }) {
-            if preview == nil { report(.closed) } else { cancelScrub() }
-        } else {
-            super.pressesEnded(presses, with: event)
-        }
+        let rest = presses.filter { $0.type != .menu }
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+    }
+
+    @objc private func menuPressed() {
+        if preview == nil { report(.closed) } else { cancelScrub() }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -466,15 +471,22 @@ final class VLCController: UIViewController {
     // MARK: Estado
 
     private func showOverlay() {
-        overlay.isHidden = false
+        setOverlay(visible: true)
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(self?.preview == nil ? 4 : 10))
             guard !Task.isCancelled, let self else { return }
             if self.preview != nil { return self.cancelScrub() }
             guard self.player.isPlaying else { return }
-            self.overlay.isHidden = true
+            self.setOverlay(visible: false)
         }
+    }
+
+    /// Los subtítulos suben mientras la barra está a la vista, para que no se tapen.
+    private func setOverlay(visible: Bool) {
+        overlay.isHidden = !visible
+        view.layoutIfNeeded()
+        subtitles.view.transform = visible ? CGAffineTransform(translationX: 0, y: -overlay.bounds.height) : .identity
     }
 
     private func refresh() {
