@@ -25,8 +25,10 @@ final class DiagTests: XCTestCase {
         app.launch()
         Thread.sleep(forTimeInterval: 14)
         shot("inicio")
-        go("Shawshank", .down)
-        go(name, .right)
+        press(.down)
+        for _ in 0..<3 { press(.left, wait: 0.6) }
+        go("Shawshank", .down, max: 2)
+        go(name, .right, max: 2)
         press(.select, wait: 5)
         shot("ficha")
     }
@@ -49,8 +51,12 @@ final class DiagTests: XCTestCase {
         press(.select); shot("temporada-vista")
         press(.down, wait: 2); shot("episodios")
         XCUIRemote.shared.press(.select, forDuration: 1.5); Thread.sleep(forTimeInterval: 2); shot("menu-episodio")
-        press(.menu, wait: 2)
-        go("Temporada 2", .up, max: 3); go("Temporada 2", .right, max: 2); press(.select); shot("temporada2")
+        press(.select, wait: 2); shot("desmarcado")
+        press(.up); press(.up); go("Temporada 2", .right, max: 2); press(.select); shot("temporada2")
+        press(.down); press(.down); press(.right)
+        XCUIRemote.shared.press(.select, forDuration: 1.5); Thread.sleep(forTimeInterval: 2)
+        press(.down); press(.select, wait: 2); shot("hasta-aqui")
+        for _ in 0..<3 { press(.up, wait: 0.6) }
         press(.menu, wait: 3); shot("vuelta")
         for _ in 0..<4 { press(.up, wait: 0.6) }
         press(.down); press(.down); shot("inicio-nuevos")
@@ -68,13 +74,13 @@ final class DiagTests: XCTestCase {
         var copy = Data()
         ask("/api/backup", Data("{}".utf8)) { _, _ in }
         Thread.sleep(forTimeInterval: 3); shot("permiso")
-        go("No", .down, max: 2); press(.select, wait: 3); shot("denegado")
+        press(.select, wait: 3); shot("denegado")
         ask("/api/backup", Data("{}".utf8)) { _, d in copy = d }
         Thread.sleep(forTimeInterval: 3)
-        go("Permitir", .up, max: 2); press(.select, wait: 3); shot("permitido")
-        print("error: (informativo) copia", copy.count, String(decoding: copy, as: UTF8.self).contains("127.0.0.1:9000/uno"))
+        go("Permitir", .right, max: 2); press(.select, wait: 3); shot("permitido")
+        print("error: (informativo) copia", copy.count, String(decoding: copy, as: UTF8.self).contains("9000"))
         ask("/api/restore", copy) { _, _ in }
         Thread.sleep(forTimeInterval: 3); shot("restaurar")
-        go("Restaurar", .up, max: 2); press(.select, wait: 5); shot("restaurado")
+        go("Restaurar", .right, max: 2); press(.select, wait: 5); shot("restaurado")
     }
 }

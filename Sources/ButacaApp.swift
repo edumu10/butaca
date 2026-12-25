@@ -65,6 +65,7 @@ private struct ApprovalAlert: ViewModifier {
                       presenting: server.approval) { approval in
             Button(approval.button) { server.decide(true, approval.id) }
             Button("No", role: .cancel) { server.decide(false, approval.id) }
+                .keyboardShortcut(.defaultAction)  // Que una pulsación perdida no acepte.
         } message: { Text($0.message) }
     }
 }

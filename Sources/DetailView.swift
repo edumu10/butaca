@@ -100,6 +100,7 @@ struct DetailView: View {
                     Button("Leer todo") { readingAll = true }
                 }
             }
+            .fixedSize()
             .padding(.top, 10)
         }
         .frame(maxWidth: 1050, alignment: .leading)
@@ -136,9 +137,9 @@ struct DetailView: View {
             .buttonStyle(.card)
             .contextMenu {
                 let isWatched = library.isWatched(meta, video.id)
-                Button(isWatched ? "Marcar como no visto" : "Marcar como visto") { library.setWatched(meta, [video.id], !isWatched) }
+                Button(isWatched ? "Marcar como no visto" : "Marcar como visto") { mark(video.season, [video.id], !isWatched) }
                 if !isWatched {
-                    Button("Marcar como vistos hasta aquí") { library.setWatched(meta, meta.episodes(upTo: video).map(\.id), true) }
+                    Button("Marcar como vistos hasta aquí") { mark(video.season, meta.episodes(upTo: video).map(\.id), true) }
                 }
             }
             .accessibilityLabel(video.label)
@@ -170,11 +171,17 @@ struct DetailView: View {
         .focusSection()
     }
 
+    /// Al marcar cambia lo siguiente que toca ver, pero la temporada en pantalla se queda.
+    private func mark(_ shown: Int?, _ ids: [String], _ isWatched: Bool) {
+        season = shown ?? season
+        library.setWatched(meta, ids, isWatched)
+    }
+
     private func seasonActions(_ season: Int) -> some View {
         let ids = meta.episodes(season: season).filter { $0.isReleased() }.map(\.id)
         let isWatched = !ids.isEmpty && ids.allSatisfy { library.isWatched(meta, $0) }
         return HStack(spacing: 30) {
-            Button { library.setWatched(meta, ids, !isWatched) } label: {
+            Button { mark(season, ids, !isWatched) } label: {
                 Label(isWatched ? "Temporada vista" : "Marcar temporada como vista", systemImage: isWatched ? "checkmark.circle.fill" : "checkmark.circle")
             }
             .disabled(ids.isEmpty)
