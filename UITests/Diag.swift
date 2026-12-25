@@ -34,7 +34,7 @@ final class DiagTests: XCTestCase {
     func test1Plataformas() {
         app.launch()
         Thread.sleep(forTimeInterval: 12); shot("inicio")
-        go("Netflix", .down); shot("plataformas")
+        press(.down, wait: 1.5); go("Netflix", .left); shot("plataformas")
         press(.select, wait: 8); shot("netflix")
         press(.down, wait: 1.5); press(.right, wait: 1.5); shot("netflix2")
         press(.down, wait: 1.5); shot("netflix-series")

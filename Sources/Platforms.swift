@@ -132,7 +132,10 @@ struct PlatformShelf: View {
                 NavigationLink(value: platform) {
                     Text(platform.name)
                         .font(.headline).bold()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .foregroundStyle(Color(hex: platform.text))
+                        .padding(.horizontal, 24)
                         .frame(width: 280, height: 150)
                         .background(Color(hex: platform.background))
                 }
