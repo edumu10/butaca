@@ -9,7 +9,8 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 
 - Portada con los catálogos de tus addons, géneros y paginación
 - Búsqueda en todos los addons
-- Fichas con temporadas y episodios
+- Fichas en español con temporadas y episodios
+- Reproducir abre directamente la mejor fuente; al salir del vídeo queda la lista por si se quiere otra
 - Addons desde el navegador: con la app abierta, entra en `http://IP-DEL-APPLE-TV:8080`
 - Al abrirse, se actualiza sola con atvloadly si hay versión nueva; también hay un botón (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
@@ -17,6 +18,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay
 - Siguiente episodio automático, con cuenta atrás
 - Reproductor nativo de Apple para HLS, MP4 y MOV
+- Con VLC, desliza o mantén izquierda o derecha para ir a cualquier punto, y pulsa para confirmar
 - VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
 
 ## Límites
@@ -25,6 +27,9 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
 - La página de addons no pide contraseña: cualquiera en la red de casa puede usarla. No abras
   el puerto 8080 en el router. Las direcciones completas no se muestran, porque pueden llevar claves.
+- Los textos en español son de [TMDB](https://www.themoviedb.org). Se piden a dos copias públicas de su addon de
+  Stremio (`SpanishTexts.swift`), que reciben el identificador de cada título que abres. Si no responden, salen en inglés.
+  Este producto usa la API de TMDB, pero no está avalado ni certificado por TMDB.
 - Permite conexiones HTTP sin cifrar, porque muchos addons domésticos las usan.
 
 ## Compilar

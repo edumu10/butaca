@@ -6,8 +6,12 @@ struct DetailView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var full: Meta?
     @State private var loading = true
+    @State private var loaded = false
+    /// Oculta un momento los textos para que no se vean primero en inglés.
+    @State private var translating = true
     @State private var season: Int?
     @State private var readingAll = false
+    @FocusState private var playFocused: Bool
 
     private var meta: Meta { full ?? preview }
     private var isEpisodic: Bool { meta.type == "series" || (meta.type != "movie" && !meta.videos.isEmpty) }
@@ -25,6 +29,10 @@ struct DetailView: View {
         .scrollClipDisabled()
         .background { backdrop }
         .task { await load() }
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            translating = false
+        }
         .fullScreenCover(isPresented: $readingAll) {
             VStack(spacing: 50) {
                 Text(meta.description ?? "").frame(maxWidth: 1300)
@@ -51,25 +59,31 @@ struct DetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 26) {
-            Text(meta.name).font(.title).bold()
-            HStack(spacing: 28) {
-                if let year = meta.releaseInfo { Text(year) }
-                if let runtime = meta.runtime { Text(runtime) }
-                if let rating = meta.imdbRating { Label(rating, systemImage: "star.fill") }
+            Group {
+                Text(meta.name).font(.title).bold()
+                HStack(spacing: 28) {
+                    if let year = meta.releaseInfo { Text(year) }
+                    if let runtime = meta.runtime { Text(runtime) }
+                    if let rating = meta.imdbRating { Label(rating, systemImage: "star.fill") }
+                }
+                .font(.callout)
+                if !meta.genres.isEmpty {
+                    Text(meta.genres.prefix(4).joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+                }
+                if let text = meta.description { Text(text).font(.body).lineLimit(6) }
+                if !meta.cast.isEmpty {
+                    Text("Reparto: " + meta.cast.prefix(5).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                }
             }
-            .font(.callout)
-            if !meta.genres.isEmpty {
-                Text(meta.genres.prefix(4).joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
-            }
-            if let text = meta.description { Text(text).font(.body).lineLimit(6) }
-            if !meta.cast.isEmpty {
-                Text("Reparto: " + meta.cast.prefix(5).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
-            }
+            .opacity(translating ? 0 : 1)
             HStack(spacing: 30) {
-                if !isEpisodic {
-                    NavigationLink(value: PlayTarget(meta: meta.compact, videoId: meta.id, title: meta.name)) {
-                        Label(library.resumePosition(PlayTarget(meta: meta, videoId: meta.id, title: meta.name)) == nil ? "Reproducir" : "Continuar", systemImage: "play.fill")
+                if let target = mainTarget {
+                    NavigationLink(value: DirectPlay(target: target)) {
+                        let verb = library.resumePosition(target) == nil ? "Reproducir" : "Continuar"
+                        Label([verb, isEpisodic ? upNext?.number : nil].compactMap { $0 }.joined(separator: " "), systemImage: "play.fill")
                     }
+                    .focused($playFocused)
+                    NavigationLink(value: target) { Label("Fuentes", systemImage: "list.bullet") }
                 }
                 Button { library.toggle(meta) } label: {
                     Label(library.contains(meta) ? "En mi lista" : "Mi lista",
@@ -92,9 +106,7 @@ struct DetailView: View {
         } else {
             let selected = season ?? initialSeason
             if meta.seasons.count > 1 {
-                Menu(seasonName(selected)) {
-                    ForEach(meta.seasons, id: \.self) { s in Button(seasonName(s)) { season = s } }
-                }
+                seasonBar(selected)
             }
             Shelf(title: seasonName(selected)) {
                 ForEach(meta.episodes(season: selected).unique(by: \.id)) { episodeCard($0) }
@@ -105,7 +117,7 @@ struct DetailView: View {
 
     private func episodeCard(_ video: Video) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            NavigationLink(value: PlayTarget(meta: meta.compact, videoId: video.id, title: "\(meta.name) \(video.label)")) {
+            NavigationLink(value: DirectPlay(target: target(video))) {
                 RemoteImage(url: video.thumbnail ?? meta.background, symbol: "tv")
                     .frame(width: 400, height: 225)
                     .clipped()
@@ -123,33 +135,76 @@ struct DetailView: View {
         .frame(width: 400)
     }
 
-    /// La temporada del último episodio visto, o la primera.
-    private var initialSeason: Int {
-        let last = library.progress.values.filter { $0.meta.key == meta.key }.max { $0.updated < $1.updated }
-        if let last, let video = meta.videos.first(where: { $0.id == last.videoId }) { return video.season ?? 1 }
-        return meta.seasons.first ?? 1
+    /// Todas las temporadas a la vista: dentro de un menú parecía que solo había una.
+    private func seasonBar(_ selected: Int) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 24) {
+                ForEach(meta.seasons, id: \.self) { s in
+                    Button { season = s } label: {
+                        HStack(spacing: 14) {
+                            if s == selected { Image(systemName: "checkmark") }
+                            Text(seasonName(s))
+                        }
+                    }
+                    .accessibilityAddTraits(s == selected ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 20)
+        }
+        .scrollClipDisabled()
+        .focusSection()
     }
+
+    private func target(_ video: Video) -> PlayTarget {
+        PlayTarget(meta: meta.compact, videoId: video.id, title: "\(meta.name) \(video.label)")
+    }
+
+    /// Lo que abre el botón principal: la película o el episodio que toca.
+    private var mainTarget: PlayTarget? {
+        isEpisodic ? upNext.map(target) : PlayTarget(meta: meta.compact, videoId: meta.id, title: meta.name)
+    }
+
+    /// El episodio a medias, el siguiente al último visto o el primero.
+    private var upNext: Video? {
+        let last = library.progress.values.filter { $0.meta.key == meta.key }.max { $0.updated < $1.updated }
+        if let last, let video = meta.videos.first(where: { $0.id == last.videoId }) {
+            return last.isFinished ? meta.episode(after: video.id) ?? video : video
+        }
+        return meta.seasons.first.flatMap { meta.episodes(season: $0).first }
+    }
+
+    private var initialSeason: Int { upNext?.season ?? meta.seasons.first ?? 1 }
 
     private func seasonName(_ n: Int) -> String { n == 0 ? "Especiales" : "Temporada \(n)" }
 
     private func load() async {
-        guard full == nil else { return }
+        guard !loaded else { return }
         loading = true
+        async let spanish = SpanishTexts.shared.texts(type: preview.type, id: preview.id)
+        var result: Meta?
         for addon in addons.addons where addon.manifest.supports("meta", type: preview.type, id: preview.id) {
             if var found = try? await AddonClient.meta(addon, type: preview.type, id: preview.id) {
-                let known = full ?? preview
+                let known = result ?? preview
                 found.poster = found.poster ?? known.poster
                 found.background = found.background ?? known.background
-                if var merged = full {
+                if var merged = result {
                     // La primera ficha manda; de las demás solo se toman los episodios.
                     merged.videos = found.videos
-                    full = merged
+                    result = merged
                 } else {
-                    full = found
+                    result = found
                 }
+                full = result
                 if preview.type == "movie" || !found.videos.isEmpty { break }
             }
         }
         loading = false
+        // En las series el botón de reproducir aparece ahora, cuando ya se conocen los episodios.
+        if isEpisodic, result != nil { playFocused = true }
+        let texts = await spanish
+        guard !Task.isCancelled else { return }
+        full = SpanishTexts.apply(texts, to: result ?? preview)
+        translating = false
+        loaded = true
     }
 }

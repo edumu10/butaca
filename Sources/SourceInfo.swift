@@ -104,6 +104,15 @@ struct RankedSource {
             .map(\.element)
     }
 
+    /// La primera fuente que se puede ver entre todos los addons, con el mismo orden que la lista.
+    static func best(in lists: [(addon: Addon, sources: [RankedSource])]) -> (addon: Addon, source: MediaSource)? {
+        lists.compactMap { list in
+            list.sources.first { $0.source.unsupportedReason == nil && $0.info.language != .other }.map { (list.addon, $0) }
+        }
+        .min { $0.1.key.lexicographicallyPrecedes($1.1.key) }
+        .map { ($0.0, $0.1.source) }
+    }
+
     private var key: [Double] {
         [source.unsupportedReason == nil ? 0 : 1, info.isWolfmax ? 0 : 1, Double(info.language.rawValue),
          -Double(info.quality), -info.gigabytes]

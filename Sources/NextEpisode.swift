@@ -36,7 +36,7 @@ enum NextEpisode {
         for addon in addons where addon.manifest.supports("meta", type: target.meta.type, id: target.meta.id) {
             guard let meta = try? await AddonClient.meta(addon, type: target.meta.type, id: target.meta.id),
                   meta.videos.contains(where: { $0.id == target.videoId }) else { continue }
-            return meta.episode(after: target.videoId).map {
+            return await SpanishTexts.shared.translate(meta).episode(after: target.videoId).map {
                 PlayTarget(meta: target.meta, videoId: $0.id, title: "\(target.meta.name) \($0.label)")
             }
         }
@@ -84,7 +84,7 @@ struct NextEpisodeView: View {
         .task {
             let streams = try? await AddonClient.streams(finished.addon, type: next.meta.type, id: next.videoId)
             guard !Task.isCancelled else { return }
-            let ranked = RankedSource.sort(streams ?? [], title: next.meta.name).map(\.source)
+            let ranked = RankedSource.sort(streams ?? [], title: next.meta.allNames).map(\.source)
             search = finished.source.equivalent(in: ranked).map(Search.found) ?? .missing
             if seconds == 0 { playIfFound() }
         }
