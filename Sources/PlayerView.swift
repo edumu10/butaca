@@ -114,6 +114,8 @@ struct SourcesView: View {
                         Text("Se abre con VLC").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                // Dentro de un botón, los textos de varias líneas se centran si no se indica.
+                .multilineTextAlignment(.leading)
                 Spacer()
             }
         }
