@@ -88,9 +88,9 @@ enum AddonClient {
 
     // MARK: Peticiones
 
-    private static func get<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
+    private static func get<T: Decodable>(_ url: URL, as type: T.Type, timeout: TimeInterval = 20) async throws -> T {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw AddonError.badResponse(http.statusCode)
@@ -114,7 +114,11 @@ enum AddonClient {
     }
 
     static func meta(_ addon: Addon, type: String, id: String) async throws -> Meta {
-        try await get(Self.url(base: addon.base, resource: "meta", type: type, id: id), as: MetaResponse.self).meta
+        try await meta(base: addon.base, type: type, id: id)
+    }
+
+    static func meta(base: String, type: String, id: String, timeout: TimeInterval = 20) async throws -> Meta {
+        try await get(url(base: base, resource: "meta", type: type, id: id), as: MetaResponse.self, timeout: timeout).meta
     }
 
     static func subtitles(_ addon: Addon, type: String, id: String, extra: [(String, String)]) async throws -> [SubtitleTrack] {

@@ -66,7 +66,8 @@ private final class FocusView: UIView {
 }
 
 /// Mando: pulsar o ⏯ pausa, izquierda −10 s, derecha +30 s, abajo audio y subtítulos, Menu sale.
-/// Se usan pulsaciones y no gestos para que rozar el mando no salte por el vídeo.
+/// Deslizar el dedo, o mantener izquierda o derecha, mueve la barra a cualquier punto. El vídeo no salta
+/// hasta que se pulsa, así que rozar el mando no hace nada; Menu lo cancela.
 final class VLCController: UIViewController {
     enum Result: Equatable { case ended, closed, failed(String) }
 
@@ -84,6 +85,10 @@ final class VLCController: UIViewController {
     let player = VLCMediaPlayer()
     private(set) var position = 0.0
     private(set) var duration = 0.0
+    /// Punto señalado en la barra, o nil si no se está buscando.
+    private(set) var preview: Double?
+    private var panned = 0.0
+    private var holdTask: Task<Void, Never>?
     private var lastSave = 0.0
     private var closed = false
     private var reported = false
@@ -92,6 +97,7 @@ final class VLCController: UIViewController {
     private let overlay = UIStackView()
     private let titleLabel = UILabel()
     private let timeLabel = UILabel()
+    private let hint = UILabel()
     private let bar = UIProgressView(progressViewStyle: .default)
     private let spinner = UIActivityIndicatorView(style: .large)
     private var hideTask: Task<Void, Never>?
@@ -105,7 +111,7 @@ final class VLCController: UIViewController {
 
     func open(_ url: URL, source: MediaSource, target: PlayTarget, start: Double?) {
         titleLabel.text = target.title
-        isDubbed = Spanish.isDubbed(source, title: target.meta.name)
+        isDubbed = Spanish.isDubbed(source, title: target.meta.allNames)
         isLive = target.isLive
         let headers = source.behaviorHints?.proxyHeaders?.request ?? [:]
         let media = VLCMedia(url: url)
@@ -136,8 +142,6 @@ final class VLCController: UIViewController {
 
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         timeLabel.font = .preferredFont(forTextStyle: .caption1)
-        let hint = UILabel()
-        hint.text = "◀ 10 s   ▶ 30 s   ▼ Audio y subtítulos"
         hint.font = .preferredFont(forTextStyle: .caption2)
         for label in [titleLabel, timeLabel, hint] { label.textColor = .white }
         hint.alpha = 0.7
@@ -160,6 +164,9 @@ final class VLCController: UIViewController {
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        view.addGestureRecognizer(pan)
         spinner.startAnimating()
         refresh()
     }
@@ -188,6 +195,7 @@ final class VLCController: UIViewController {
         closed = true
         persist()
         hideTask?.cancel()
+        holdTask?.cancel()
         subtitleTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
         UIApplication.shared.isIdleTimerDisabled = false
@@ -216,10 +224,12 @@ final class VLCController: UIViewController {
         var rest = presses
         for press in presses {
             switch press.type {
-            case .select, .playPause: togglePause()
-            case .leftArrow: seek(by: -10)
-            case .rightArrow: seek(by: 30)
-            case .downArrow: showTracks()
+            case .select, .playPause: if preview == nil { togglePause() } else { confirmScrub() }
+            case .leftArrow: arrow(-1)
+            case .rightArrow: arrow(1)
+            case .downArrow:
+                cancelScrub()
+                showTracks()
             case .upArrow: showOverlay()
             case .menu: break // Se atiende al soltar, para que no lo reciba también la pantalla de debajo.
             default: continue
@@ -230,12 +240,83 @@ final class VLCController: UIViewController {
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        holdTask?.cancel()
         if presses.contains(where: { $0.type == .menu }) {
-            report(.closed)
+            if preview == nil { report(.closed) } else { cancelScrub() }
         } else {
             super.pressesEnded(presses, with: event)
         }
     }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        holdTask?.cancel()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    /// Una pulsación salta; si se mantiene, la barra avanza cada vez más deprisa.
+    private func arrow(_ direction: Double) {
+        let jump = direction < 0 ? -10.0 : 30.0
+        if preview == nil { seek(by: jump) } else { scrub(by: jump) }
+        holdTask?.cancel()
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            var step = 5.0
+            while !Task.isCancelled, let self {
+                self.scrub(by: direction * step)
+                // Hasta el 2 % de la duración por paso: una película entera en unos segundos.
+                step = min(step * 1.1, max(5, self.duration * 0.02))
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    @objc private func panned(_ gesture: UIPanGestureRecognizer) {
+        let moved = gesture.translation(in: view)
+        switch gesture.state {
+        case .began:
+            panned = 0
+        case .changed:
+            // Hace falta un gesto claro hacia un lado para empezar.
+            if preview == nil, abs(moved.x) < 150 || abs(moved.x) < abs(moved.y) * 2 { return }
+            if preview == nil { panned = moved.x }
+            // Despacio se afina y deprisa se recorre todo el vídeo.
+            let speed = min(1, abs(gesture.velocity(in: view).x) / 5000)
+            scrub(by: (moved.x - panned) / max(1, view.bounds.width) * duration * (0.05 + 0.7 * speed))
+            panned = moved.x
+        default:
+            break
+        }
+    }
+
+    private var canSeek: Bool { duration > 0 && player.isSeekable && !closed && !reported }
+
+    /// Mueve el punto señalado sin tocar el vídeo.
+    func scrub(by seconds: Double) {
+        guard canSeek else { return }
+        preview = clamp((preview ?? position) + seconds)
+        showOverlay()
+        refresh()
+    }
+
+    func confirmScrub() {
+        guard let target = preview else { return }
+        preview = nil
+        holdTask?.cancel()
+        seek(to: target)
+        if !player.isPlaying { player.play() }
+        showOverlay()
+    }
+
+    func cancelScrub() {
+        guard preview != nil else { return }
+        preview = nil
+        holdTask?.cancel()
+        refresh()
+        showOverlay()
+    }
+
+    /// Deja un margen al final para que buscar no termine el vídeo.
+    private func clamp(_ time: Double) -> Double { min(max(0, time), max(0, duration - min(5, duration * 0.1))) }
 
     private func togglePause() {
         if player.isPlaying { player.pause() } else { player.play() }
@@ -244,8 +325,12 @@ final class VLCController: UIViewController {
 
     func seek(by seconds: Double) {
         showOverlay()
-        guard duration > 0, player.isSeekable else { return }
-        position = min(max(0, position + seconds), max(0, duration - 5))
+        seek(to: position + seconds)
+    }
+
+    private func seek(to time: Double) {
+        guard canSeek else { return }
+        position = clamp(time)
         player.time = VLCTime(int: Int32(position * 1000))
         refresh()
     }
@@ -384,17 +469,26 @@ final class VLCController: UIViewController {
         overlay.isHidden = false
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, let self, self.player.isPlaying else { return }
+            try? await Task.sleep(for: .seconds(self?.preview == nil ? 4 : 10))
+            guard !Task.isCancelled, let self else { return }
+            if self.preview != nil { return self.cancelScrub() }
+            guard self.player.isPlaying else { return }
             self.overlay.isHidden = true
         }
     }
 
     private func refresh() {
         bar.isHidden = duration <= 0
-        bar.progress = duration > 0 ? Float(position / duration) : 0
+        let shown = preview ?? position
+        bar.progress = duration > 0 ? Float(shown / duration) : 0
+        bar.progressTintColor = preview == nil ? .white : .systemYellow
+        bar.transform = CGAffineTransform(scaleX: 1, y: preview == nil ? 1 : 2)
+        timeLabel.font = .preferredFont(forTextStyle: preview == nil ? .caption1 : .title3)
+        hint.text = preview == nil
+            ? "◀ 10 s   ▶ 30 s   Desliza o mantén ◀ ▶ para ir a otro punto   ▼ Audio y subtítulos"
+            : "Pulsa para ir a este punto   ◀ ▶ para ajustar   Menú para cancelar"
         let format = Duration.TimeFormatStyle(pattern: .hourMinuteSecond)
-        let now = Duration.seconds(position).formatted(format)
+        let now = Duration.seconds(shown).formatted(format)
         timeLabel.text = duration > 0 ? "\(now) / \(Duration.seconds(duration).formatted(format))" : now
     }
 

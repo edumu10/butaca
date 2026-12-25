@@ -146,6 +146,30 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(played.subtitles.wantsSpanish)
     }
 
+    func testVLCScrubsOnlyWhenConfirmed() async throws {
+        let (url, source) = try fixture("prueba", "mkv")
+        let controller = VLCController(subtitles: ExternalSubtitles())
+        controller.open(url, source: source, target: target, start: nil)
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.close()
+            window.isHidden = true
+        }
+        for _ in 0..<200 where controller.position < 0.3 { try await Task.sleep(for: .milliseconds(50)) }
+        controller.scrub(by: 100)
+        XCTAssertEqual(try XCTUnwrap(controller.preview), controller.duration * 0.9, accuracy: 0.1)
+        XCTAssertLessThan(controller.position, 2.5)
+        controller.cancelScrub()
+        XCTAssertNil(controller.preview)
+        XCTAssertLessThan(controller.position, 2.5)
+        controller.scrub(by: 100)
+        controller.confirmScrub()
+        XCTAssertNil(controller.preview)
+        XCTAssertGreaterThan(controller.position, 3)
+    }
+
     func testVLCHidesOtherSubtitleLanguages() {
         let names = ["Desactivado", "Track 1 - [English]", "FORCED - [Italian]", "Track 3 - [Italian]", "Track 4"]
         let tracks = names.enumerated().map { VLCController.Track(index: Int32($0.offset) - 1, name: $0.element) }
@@ -540,5 +564,56 @@ final class UpdaterTests: XCTestCase {
         XCTAssertFalse(FakeUpdates.requests.contains(update))
         XCTAssertNotNil(updater.message)
         XCTAssertFalse(updater.busy)
+    }
+}
+
+final class SpanishTextsTests: XCTestCase {
+    private func meta(_ json: String) throws -> Meta { try JSONDecoder().decode(Meta.self, from: Data(json.utf8)) }
+
+    func testTranslatesOnlyTheTexts() throws {
+        let original = try meta(#"""
+        {"id":"tt1","type":"series","name":"The Italian Job","description":"Plot","genres":["Crime","Sci-Fi"],"videos":[
+          {"id":"tt1:1:1","season":1,"episode":1,"title":"Pilot","released":"2026-01-01T00:00:00.000Z"},
+          {"id":"tt1:1:2","season":1,"episode":2,"title":"The End","overview":"Bye"},
+          {"id":"tt1:2:1","season":2,"episode":1,"title":"Back","released":"2026-06-01T00:00:00.000Z"}]}
+        """#)
+        let spanish = try meta(#"""
+        {"id":"tmdb:1","type":"series","name":"Trabajo en Italia","description":"Trama","genres":[],"videos":[
+          {"id":"x","season":1,"episode":1,"name":"Piloto","released":"2026-01-02T00:00:00.000Z"},
+          {"id":"y","season":1,"episode":2,"name":"Episodio 2"},
+          {"id":"z","season":2,"episode":1,"name":"Otro","released":"2020-01-01T00:00:00.000Z"}]}
+        """#)
+        let result = SpanishTexts.apply(spanish, to: original)
+        XCTAssertEqual(result.id, "tt1")
+        XCTAssertEqual(result.name, "Trabajo en Italia")
+        XCTAssertEqual(result.description, "Trama")
+        XCTAssertEqual(result.genres, ["Crimen", "Ciencia ficción"])
+        XCTAssertEqual(result.videos.map(\.id), ["tt1:1:1", "tt1:1:2", "tt1:2:1"])
+        XCTAssertEqual(result.videos.map(\.title), ["Piloto", "The End", "Back"])
+        XCTAssertEqual(result.videos[1].overview, "Bye")
+        XCTAssertEqual(result.seasons, [1, 2])
+
+        // El título original se guarda: sus palabras no indican el idioma de la fuente.
+        let saved = try JSONDecoder().decode(Meta.self, from: JSONEncoder().encode(result.compact))
+        XCTAssertEqual(saved.originalName, "The Italian Job")
+        let source = try JSONDecoder().decode(MediaSource.self, from: Data(#"{"title":"The Italian Job 1080p","url":"https://a.com/1"}"#.utf8))
+        XCTAssertEqual(SourceInfo(source, title: saved.allNames).language, .unknown)
+        XCTAssertEqual(SpanishTexts.apply(nil, to: original).name, "The Italian Job")
+    }
+
+    func testBestSourceAcrossAddons() throws {
+        func addon(_ name: String) throws -> Addon {
+            Addon(base: "https://\(name).com", manifest: try JSONDecoder().decode(Manifest.self, from: Data(#"{"id":"\#(name)","name":"\#(name)"}"#.utf8)))
+        }
+        func ranked(_ titles: [String]) throws -> [RankedSource] {
+            RankedSource.sort(try titles.map {
+                try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["title": $0, "url": "https://a.com/1"]))
+            }, title: "Peli")
+        }
+        let a = try addon("a"), b = try addon("b")
+        let best = RankedSource.best(in: [(a, try ranked(["Peli 2160p English", "Peli 720p Castellano"])), (b, try ranked(["Peli 1080p Castellano"]))])
+        XCTAssertEqual(best?.addon.id, b.id)
+        XCTAssertEqual(best?.source.title, "Peli 1080p Castellano")
+        XCTAssertNil(RankedSource.best(in: [(a, try ranked(["Peli 2160p Italian"]))]), "Los demás idiomas no se abren solos")
     }
 }

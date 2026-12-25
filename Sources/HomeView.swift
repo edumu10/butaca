@@ -86,7 +86,7 @@ struct HomeView: View {
         Shelf(title: "Seguir viendo") {
             ForEach(library.continueWatching.prefix(20), id: \.key) { item in
                 VStack(alignment: .leading, spacing: 16) {
-                    NavigationLink(value: PlayTarget(meta: item.meta, videoId: item.videoId, title: item.title)) {
+                    NavigationLink(value: DirectPlay(target: PlayTarget(meta: item.meta, videoId: item.videoId, title: item.title))) {
                         RemoteImage(url: item.meta.background ?? item.meta.poster)
                             .frame(width: 400, height: 225)
                             .clipped()

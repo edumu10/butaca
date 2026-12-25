@@ -84,6 +84,7 @@ struct Screen<Content: View>: View {
             content
                 .navigationDestination(for: Meta.self) { DetailView(preview: $0) }
                 .navigationDestination(for: PlayTarget.self) { SourcesView(target: $0) }
+                .navigationDestination(for: DirectPlay.self) { SourcesView(target: $0.target, direct: true) }
                 .navigationDestination(for: CatalogRef.self) { CatalogGridView(ref: $0) }
         }
     }

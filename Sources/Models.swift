@@ -129,9 +129,13 @@ struct Catalog: Codable, Hashable {
 // MARK: - Contenido
 
 struct Meta: Codable, Hashable, Identifiable {
+    static let untitled = "Sin título"
+
     var id: String
     var type: String
     var name: String
+    /// El título sin traducir, que es el que suelen llevar las fuentes.
+    var originalName: String?
     var poster: String?
     var background: String?
     var logo: String?
@@ -145,7 +149,7 @@ struct Meta: Codable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, type, name, poster, background, logo, description
-        case releaseInfo, imdbRating, runtime, genres, cast, videos
+        case releaseInfo, imdbRating, runtime, genres, cast, videos, originalName
     }
 
     init(id: String, type: String, name: String) {
@@ -158,7 +162,8 @@ struct Meta: Codable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         type = try c.decode(String.self, forKey: .type)
-        name = c.text(.name) ?? "Sin título"
+        name = c.text(.name) ?? Self.untitled
+        originalName = c.text(.originalName)
         poster = c.text(.poster)
         background = c.text(.background)
         logo = c.text(.logo)
@@ -177,8 +182,12 @@ struct Meta: Codable, Hashable, Identifiable {
         m.poster = poster
         m.background = background
         m.releaseInfo = releaseInfo
+        m.originalName = originalName
         return m
     }
+
+    /// Para no confundir una palabra del título con el idioma de una fuente.
+    var allNames: String { [name, originalName].compactMap { $0 }.joined(separator: " ") }
 
     /// El mismo id puede existir en dos tipos distintos.
     var key: String { "\(type)|\(id)" }
@@ -225,11 +234,10 @@ struct Video: Codable, Hashable, Identifiable {
         return format.date(from: released)
     }
 
-    var label: String {
-        let t = title ?? "Episodio"
-        guard let episode else { return t }
-        return "\(season ?? 1)x\(String(format: "%02d", episode)) · \(t)"
-    }
+    /// «1x03», o nil si el addon no numera los episodios.
+    var number: String? { episode.map { "\(season ?? 1)x\(String(format: "%02d", $0))" } }
+
+    var label: String { [number, title ?? "Episodio"].compactMap { $0 }.joined(separator: " · ") }
 }
 
 struct MediaSource: Decodable, Hashable {
@@ -328,3 +336,6 @@ struct PlayTarget: Hashable {
     var key: String { "\(meta.type)|\(videoId)" }
     var isLive: Bool { meta.type == "tv" }
 }
+
+/// Lo mismo, pero abriendo la mejor fuente sin pasar por la lista.
+struct DirectPlay: Hashable { var target: PlayTarget }

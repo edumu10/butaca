@@ -18,10 +18,37 @@ struct SourcesView: View {
     @State private var playing: Playback?
     @State private var generation = 0
     @State private var loadedKey: String?
+    /// Busca y abre la mejor fuente. Al salir del vídeo queda la lista, por si se quiere otra.
+    @State private var direct: Bool
+    /// Pasado este tiempo no se espera a los addons más lentos.
+    private static let patience = 10.0
+    @State private var impatient = false
 
-    init(target: PlayTarget) { _target = State(initialValue: target) }
+    init(target: PlayTarget, direct: Bool = false) {
+        _target = State(initialValue: target)
+        _direct = State(initialValue: direct)
+    }
 
     var body: some View {
+        ZStack {
+            if direct { searching } else { list }
+        }
+        .task(id: target.key) { if loadedKey != target.key { await load() } }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(playback: item) { target = $0 }
+        }
+    }
+
+    private var searching: some View {
+        VStack(spacing: 40) {
+            Text(target.title).font(.title2).multilineTextAlignment(.center)
+            HStack(spacing: 20) { ProgressView(); Text("Buscando la mejor fuente…") }
+            Button("Elegir fuente") { direct = false }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
                 Text(target.title).font(.title2)
@@ -42,10 +69,19 @@ struct SourcesView: View {
             .padding(.vertical, 40)
         }
         .scrollClipDisabled()
-        .task(id: target.key) { if loadedKey != target.key { await load() } }
-        .fullScreenCover(item: $playing) { item in
-            PlayerScreen(playback: item) { target = $0 }
+    }
+
+    private func playBest() {
+        guard direct else { return }
+        let lists = tabs.compactMap { addon -> (addon: Addon, sources: [RankedSource])? in
+            guard case .sources(let sources) = answers[addon.id] else { return nil }
+            return (addon, sources)
         }
+        guard let best = RankedSource.best(in: lists) else { return }
+        tab = best.addon.id
+        tabChosen = true
+        playing = Playback(addon: best.addon, source: best.source, target: target, start: library.resumePosition(target))
+        direct = false
     }
 
     private var tabBar: some View {
@@ -137,6 +173,14 @@ struct SourcesView: View {
             tabChosen = false
         }
         let candidates = tabs
+        impatient = false
+        let clock = Task {
+            try? await Task.sleep(for: .seconds(Self.patience))
+            guard !Task.isCancelled else { return }
+            impatient = true
+            playBest()
+        }
+        defer { clock.cancel() }
         await withTaskGroup(of: (Addon, [MediaSource]?).self) { tasks in
             for addon in candidates {
                 tasks.addTask {
@@ -146,12 +190,15 @@ struct SourcesView: View {
             // Cada addon se rellena en cuanto responde, sin esperar al más lento.
             for await (addon, sources) in tasks {
                 guard current == generation, !Task.isCancelled else { return }
-                answers[addon.id] = sources.map { Answer.sources(RankedSource.sort($0, title: target.meta.name)) } ?? .failed
+                answers[addon.id] = sources.map { Answer.sources(RankedSource.sort($0, title: target.meta.allNames)) } ?? .failed
+                if impatient { playBest() }
             }
         }
         guard current == generation, !Task.isCancelled else { return }
         loading = false
         loadedKey = target.key
+        playBest()
+        direct = false
         // Si la primera pestaña no tiene nada, se abre la primera que sí.
         if !tabChosen, !hasSources(tab), let useful = tabs.first(where: { hasSources($0.id) }) { tab = useful.id }
     }
@@ -407,7 +454,7 @@ final class PlayerModel: ObservableObject {
             spoken = [try? await track.load(.extendedLanguageTag), try? await track.load(.languageCode)].compactMap { $0 ?? nil }
         }
         let known = spoken.filter { $0 != "und" }
-        let isSpanish = known.isEmpty ? Spanish.isDubbed(source, title: target.meta.name) : known.contains { Spanish.rank($0) > 0 }
+        let isSpanish = known.isEmpty ? Spanish.isDubbed(source, title: target.meta.allNames) : known.contains { Spanish.rank($0) > 0 }
         guard !target.isLive else { return }
         let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
         if isSpanish {
