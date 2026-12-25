@@ -3,10 +3,15 @@ import SwiftUI
 
 @main
 struct ButacaApp: App {
-    @StateObject private var addons = AddonStore()
+    @StateObject private var addons: AddonStore
     @StateObject private var library = LibraryStore()
+    @StateObject private var server: AddonServer
+    @Environment(\.scenePhase) private var phase
 
     init() {
+        let store = AddonStore()
+        _addons = StateObject(wrappedValue: store)
+        _server = StateObject(wrappedValue: AddonServer(store: store))
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 256 << 20)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     }
@@ -16,6 +21,11 @@ struct ButacaApp: App {
             RootView()
                 .environmentObject(addons)
                 .environmentObject(library)
+                .environmentObject(server)
+                .onChange(of: phase, initial: true) { _, phase in
+                    // tvOS corta la conexión al suspender la app, así que se abre de nuevo al volver.
+                    if phase == .active { server.start() } else if phase == .background { server.stop() }
+                }
                 .preferredColorScheme(.dark)
                 .task {
                     await addons.bootstrap()

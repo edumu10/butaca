@@ -88,6 +88,7 @@ struct LibraryView: View {
 
 struct AddonsView: View {
     @EnvironmentObject private var store: AddonStore
+    @EnvironmentObject private var server: AddonServer
     @State private var address = ""
     @State private var busy = false
     @State private var error: String?
@@ -104,6 +105,14 @@ struct AddonsView: View {
                         .autocorrectionDisabled()
                         .onSubmit(install)
                     Button("Instalar", action: install).disabled(busy || address.isEmpty)
+                }
+                if let web = server.address {
+                    Label {
+                        Text("O desde el navegador de un ordenador o móvil de casa: ") + Text(web).bold()
+                    } icon: {
+                        Image(systemName: "laptopcomputer")
+                    }
+                    .font(.callout)
                 }
                 if busy { ProgressView() }
                 if let error { Text(error).foregroundStyle(.red) }

@@ -169,3 +169,89 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(reopened.continueWatching.isEmpty)
     }
 }
+
+/// Responde por un addon que no existe, sin salir a internet.
+private final class FakeAddon: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "addon.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let ok = request.url!.path == "/clave-secreta/manifest.json"
+        let response = HTTPURLResponse(url: request.url!, statusCode: ok ? 200 : 404, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"id":"f","name":"Falso","version":"1","types":[],"resources":[],"catalogs":[]}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor
+final class AddonServerTests: XCTestCase {
+    private struct Reply: Decodable {
+        var addons: [[String: String]]?
+        var error: String?
+    }
+
+    func testManageAddonsFromBrowser() async throws {
+        URLProtocol.registerClass(FakeAddon.self)
+        defer { URLProtocol.unregisterClass(FakeAddon.self) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-server"))
+        defaults.removePersistentDomain(forName: "test-server")
+        let store = AddonStore(defaults: defaults)
+        let server = AddonServer(store: store, port: .any)
+        server.start()
+        defer { server.stop() }
+        for _ in 0..<50 where server.port == nil { try await Task.sleep(for: .milliseconds(100)) }
+        let port = try XCTUnwrap(server.port)
+        let base = "http://127.0.0.1:\(port)"
+
+        func send(_ path: String, _ body: [String: String]? = nil, headers: [String: String] = [:]) async throws -> (Int, Data) {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: base + path)))
+            if let body {
+                request.httpMethod = "POST"
+                request.httpBody = try JSONEncoder().encode(body)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, data)
+        }
+        func reply(_ data: Data) throws -> Reply { try JSONDecoder().decode(Reply.self, from: data) }
+
+        let page = try await send("/")
+        XCTAssertEqual(page.0, 200)
+        XCTAssertTrue(String(decoding: page.1, as: UTF8.self).contains("Instalados"))
+
+        let added = try await send("/api/addons", ["url": "https://addon.test/clave-secreta/manifest.json"])
+        XCTAssertEqual(added.0, 200)
+        XCTAssertEqual(store.addons.map(\.manifest.name), ["Falso"])
+        XCTAssertFalse(String(decoding: added.1, as: UTF8.self).contains("clave-secreta"))
+        let id = try XCTUnwrap(try reply(added.1).addons?.first?["id"])
+
+        let bad = try await send("/api/addons", ["url": "https://addon.test/otro"])
+        XCTAssertEqual(bad.0, 422)
+        XCTAssertNotNil(try reply(bad.1).error)
+
+        // Otra web no puede tocar nada.
+        let foreign = try await send("/api/addons/remove", ["id": id], headers: ["Origin": "https://malo.com"])
+        XCTAssertEqual(foreign.0, 403)
+        let plain = try await send("/api/addons/remove", ["id": id], headers: ["Content-Type": "text/plain"])
+        XCTAssertEqual(plain.0, 403)
+        XCTAssertEqual(store.addons.count, 1)
+
+        let removed = try await send("/api/addons/remove", ["id": id])
+        XCTAssertEqual(removed.0, 200)
+        XCTAssertTrue(store.addons.isEmpty)
+    }
+
+    func testRequestParsing() {
+        func parse(_ text: String) -> HTTPRequest.Result { HTTPRequest.parse(Data(text.utf8)) }
+        guard case .incomplete = parse("GET / HTTP/1.1\r\nHost: a") else { return XCTFail() }
+        guard case .incomplete = parse("POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nabc") else { return XCTFail() }
+        guard case .invalid = parse("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n") else { return XCTFail() }
+        guard case .complete(let byName) = parse("GET /?a=1 HTTP/1.1\r\nHost: malo.com:8080\r\n\r\n") else { return XCTFail() }
+        XCTAssertEqual(byName.path, "/")
+        XCTAssertFalse(byName.isLocal)
+        guard case .complete(let byIP) = parse("GET / HTTP/1.1\r\nHost: 192.168.8.105:8080\r\n\r\n") else { return XCTFail() }
+        XCTAssertTrue(byIP.isLocal)
+    }
+}
