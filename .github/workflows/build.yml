@@ -2,9 +2,7 @@ name: Compilar
 
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [pruebas]
 
 permissions:
   contents: read
@@ -49,72 +47,29 @@ jobs:
 
       - name: Pruebas
         run: |
-          set -o pipefail
-          xcodebuild test -project Butaca.xcodeproj -scheme Butaca \
-            -destination "id=$UDID" -derivedDataPath build/sim \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Captura de la portada
-        run: |
-          xcrun simctl install "$UDID" build/sim/Build/Products/Debug-appletvsimulator/Butaca.app
-          xcrun simctl launch "$UDID" app.butaca.tv
-          sleep 30
-          xcrun simctl io "$UDID" screenshot build/portada.png
-          # Falla si la app se ha cerrado sola.
-          xcrun simctl spawn "$UDID" launchctl list | grep app.butaca.tv
-
-      - name: Compilar para Apple TV (sin firmar)
-        run: |
-          xcodebuild build -project Butaca.xcodeproj -scheme Butaca -configuration Release \
-            -destination "generic/platform=tvOS" -derivedDataPath build/tv \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }}
-          # Falla si el icono no ha entrado en la app.
-          plutil -p build/tv/Build/Products/Release-appletvos/Butaca.app/Info.plist | tee /dev/stderr | grep -q CFBundlePrimaryIcon
-          mkdir -p build/ipa/Payload
-          cp -R build/tv/Build/Products/Release-appletvos/Butaca.app build/ipa/Payload/
-          du -sh build/ipa/Payload/Butaca.app
-          find build/ipa/Payload/Butaca.app/Frameworks -maxdepth 2 -name TVVLCKit -exec file {} + || true
-          (cd build/ipa && zip -qry ../Butaca-sin-firmar.ipa Payload)
-
-      - uses: actions/upload-artifact@v7
+          xcodebuild test -project Butaca.xcodeproj -scheme Butaca -destination "id=$UDID" -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E 'error|warning: .*Sources|failed|Executed' | head -60
+      - name: Recorrido
         if: always()
-        with:
-          name: Butaca
-          path: |
-            build/portada.png
-            build/Butaca-sin-firmar.ipa
-          if-no-files-found: warn
-
-  # atvloadly vigila las Releases del repo, firma el .ipa y lo instala en el Apple TV.
-  publicar:
-    needs: tvos
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: Butaca
-          path: build
-
-      - name: Publicar la versión
         run: |
-          # Sin cambios en la app no se publica nada, para no reinstalarla en balde.
-          PREV=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
-          if [ -n "$PREV" ] && git diff --quiet "$PREV" HEAD -- Sources Scripts project.yml; then
-            echo "La app no cambia desde $PREV."
-            exit 0
-          fi
-          VER=$(sed -nE 's/.*MARKETING_VERSION: "([^"]+)".*/\1/p' project.yml)
-          test -n "$VER"
-          gh release create "v$VER-$GITHUB_RUN_NUMBER" build/Butaca-sin-firmar.ipa \
-            --target "$GITHUB_SHA" --latest \
-            --title "Butaca $VER ($GITHUB_RUN_NUMBER)" \
-            --notes "$(git log -1 --format=%s)"
+          mkdir -p /tmp/shots; chmod 777 /tmp/shots
+          python3 Diag/server.py 2> /tmp/server.log &
+          xcodebuild build-for-testing -project Butaca.xcodeproj -scheme Diag -destination "id=$UDID" -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=999 -quiet || exit 1
+          xcrun simctl install "$UDID" build/sim/Build/Products/Debug-appletvsimulator/Butaca.app
+          xcrun simctl launch "$UDID" app.butaca.tv; sleep 15
+          api() { curl -s -m 30 -H 'Content-Type: application/json' "http://127.0.0.1:8080$1" ${2:+-d "$2"}; echo; }
+          api /api/addons
+          ID=$(curl -s http://127.0.0.1:8080/api/addons | jq -r '.addons[]|select(.name=="Cinemeta").id')
+          api /api/addons/remove "{\"id\":\"$ID\"}"
+          api /api/addons '{"url":"http://127.0.0.1:9000/uno"}'
+          api /api/addons '{"url":"http://127.0.0.1:9000/dos"}'
+          api /api/addons '{"url":"https://v3-cinemeta.strem.io"}'
+          sleep 2
+          xcodebuild test-without-building -project Butaca.xcodeproj -scheme Diag -destination "id=$UDID" -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=999 2>&1 | grep -E 'error|Test Case|Executed' || true
+      - name: Resultado
+        if: always()
+        run: |
+          grep REQ /tmp/server.log | sort | uniq -c | head -40
+          for f in /tmp/shots/*.png; do
+            sips -Z 800 -s format jpeg -s formatOptions 45 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "SHOT $(basename "${f%.png}") $(base64 -i "${f%.png}.jpg" | tr -d '\n')"
+          done

@@ -58,7 +58,24 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: Butaca
+  DiagUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    sources: [UITests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Butaca
+    dependencies:
+      - target: Butaca
 schemes:
+  Diag:
+    build:
+      targets:
+        Butaca: all
+        DiagUITests: [test]
+    test:
+      targets: [DiagUITests]
   Butaca:
     build:
       targets:
