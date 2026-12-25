@@ -56,7 +56,7 @@ final class DiagTests: XCTestCase {
         press(.down); press(.down); press(.right)
         XCUIRemote.shared.press(.select, forDuration: 1.5); Thread.sleep(forTimeInterval: 2)
         press(.down); press(.select, wait: 2); shot("hasta-aqui")
-        for _ in 0..<3 { press(.up, wait: 0.6) }
+        press(.left); XCUIRemote.shared.press(.select, forDuration: 1.5); Thread.sleep(forTimeInterval: 2); press(.select, wait: 2)
         press(.menu, wait: 3); shot("vuelta")
         for _ in 0..<4 { press(.up, wait: 0.6) }
         press(.down); press(.down); shot("inicio-nuevos")
@@ -74,13 +74,15 @@ final class DiagTests: XCTestCase {
         var copy = Data()
         ask("/api/backup", Data("{}".utf8)) { _, _ in }
         Thread.sleep(forTimeInterval: 3); shot("permiso"); press(.menu, wait: 2); shot("permiso-menu")
+        ask("/api/backup", Data("{}".utf8)) { _, _ in }
+        Thread.sleep(forTimeInterval: 3)
         press(.select, wait: 3); shot("denegado")
         ask("/api/backup", Data("{}".utf8)) { _, d in copy = d }
         Thread.sleep(forTimeInterval: 3)
-        press(.right); go("Permitir", .left, max: 2); press(.select, wait: 3); shot("permitido")
+        press(.right); shot("foco-permitir"); press(.select, wait: 3); shot("permitido")
         print("error: (informativo) copia", copy.count, String(decoding: copy, as: UTF8.self).contains("9000"))
         ask("/api/restore", copy) { _, _ in }
         Thread.sleep(forTimeInterval: 3); shot("restaurar")
-        press(.right); go("Restaurar", .left, max: 2); press(.select, wait: 5); shot("restaurado")
+        press(.right); press(.select, wait: 5); shot("restaurado")
     }
 }

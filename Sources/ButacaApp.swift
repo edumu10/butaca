@@ -33,7 +33,7 @@ struct ButacaApp: App {
                 .environmentObject(server)
                 .environmentObject(updater)
                 .environmentObject(newEpisodes)
-                .modifier(ApprovalAlert(server: server))
+                .modifier(ApprovalPrompt(server: server))
                 .onChange(of: phase, initial: true) { _, phase in
                     // tvOS corta la conexión al suspender la app, así que se abre de nuevo al volver.
                     if phase == .active {
@@ -56,17 +56,27 @@ struct ButacaApp: App {
 private let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
 /// La página del navegador no pide contraseña: la copia, que lleva claves, se autoriza desde el sofá.
-private struct ApprovalAlert: ViewModifier {
+/// No es una alerta porque tvOS pone el foco en aceptar, y una pulsación perdida no debe hacerlo.
+private struct ApprovalPrompt: ViewModifier {
     @ObservedObject var server: AddonServer
+    @FocusState private var refuse: Bool
 
     func body(content: Content) -> some View {
-        // No se responde al cerrarse la alerta, porque eso ocurre antes de saber qué botón se ha pulsado.
-        content.alert(server.approval?.title ?? "", isPresented: Binding(get: { server.approval != nil }, set: { _ in }),
-                      presenting: server.approval) { approval in
-            // «No» va primero para que tenga el foco: una pulsación perdida no debe aceptar.
-            Button("No") { server.decide(false, approval.id) }
-            Button(approval.button, role: .destructive) { server.decide(true, approval.id) }
-        } message: { Text($0.message) }
+        content.fullScreenCover(item: Binding(get: { server.approval }, set: { new in
+            if new == nil, let approval = server.approval { server.decide(false, approval.id) }
+        })) { approval in
+            VStack(spacing: 40) {
+                Text(approval.title).font(.title2).bold()
+                Text(approval.message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1000)
+                HStack(spacing: 40) {
+                    Button("No") { server.decide(false, approval.id) }.focused($refuse)
+                    Button(approval.button) { server.decide(true, approval.id) }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .presentationBackground(.regularMaterial)
+            .defaultFocus($refuse, true)
+        }
     }
 }
 
