@@ -34,6 +34,7 @@ struct ButacaApp: App {
                 .preferredColorScheme(.dark)
                 .task {
                     await addons.bootstrap()
+                    await addons.addSubtitlesOnce()
                     await addons.refresh()
                 }
         }

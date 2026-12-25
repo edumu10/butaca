@@ -2,8 +2,8 @@
 
 Cliente de addons de Stremio para Apple TV (tvOS 17 o posterior), en SwiftUI.
 
-No aloja ni incluye vídeos. De serie solo trae Cinemeta, el addon oficial de fichas; el
-contenido depende de los addons que añada cada persona, que debe tener derecho a verlo.
+No aloja ni incluye vídeos. De serie trae Cinemeta y OpenSubtitles, los addons oficiales de
+fichas y subtítulos; el contenido depende de los addons que añada cada persona, que debe tener derecho a verlo.
 
 ## Qué hace
 
@@ -13,6 +13,7 @@ contenido depende de los addons que añada cada persona, que debe tener derecho 
 - Addons desde el navegador: con la app abierta, entra en `http://IP-DEL-APPLE-TV:8080`
 - Aviso de versiones nuevas y botón para instalarlas con atvloadly (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
+- Fuentes en una pestaña por addon: primero Wolfmax, luego español, inglés y mejor calidad; oculta otros idiomas
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT)
 - Siguiente episodio automático, con cuenta atrás
 - Reproductor nativo de Apple para HLS, MP4 y MOV

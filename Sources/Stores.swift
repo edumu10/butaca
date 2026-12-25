@@ -26,6 +26,18 @@ final class AddonStore: ObservableObject {
         do { try await install(Self.cinemeta) } catch { startupError = error.localizedDescription }
     }
 
+    static let openSubtitles = "https://opensubtitles-v3.strem.io"
+
+    /// Añade OpenSubtitles una sola vez si no hay ningún addon de subtítulos. Si se quita, no vuelve.
+    func addSubtitlesOnce() async {
+        let flag = "subtitles-offered"
+        guard isConfigured, !defaults.bool(forKey: flag) else { return }
+        if !addons.contains(where: { $0.manifest.resources.contains { $0.name == "subtitles" } }) {
+            guard (try? await install(Self.openSubtitles)) != nil else { return }
+        }
+        defaults.set(true, forKey: flag)
+    }
+
     /// Actualiza los manifiestos guardados; si un addon no responde, conserva el que había.
     func refresh() async {
         var fresh: [String: Addon] = [:]

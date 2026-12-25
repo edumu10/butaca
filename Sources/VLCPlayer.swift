@@ -105,11 +105,11 @@ final class VLCController: UIViewController {
 
     func open(_ url: URL, source: MediaSource, target: PlayTarget, start: Double?) {
         titleLabel.text = target.title
-        isDubbed = Spanish.isDubbed(source)
+        isDubbed = Spanish.isDubbed(source, title: target.meta.name)
         isLive = target.isLive
         let headers = source.behaviorHints?.proxyHeaders?.request ?? [:]
         let media = VLCMedia(url: url)
-        media.addOption(":audio-language=spa,es")
+        media.addOption(":audio-language=spa,es,eng,en")
         // VLC solo admite estas dos cabeceras.
         for (name, value) in headers {
             switch name.lowercased() {
@@ -274,7 +274,7 @@ final class VLCController: UIViewController {
         languagesChosen = true
         let playing = player.currentAudioTrackIndex
         var current = audio.first { $0.index == playing }
-        if let best = Self.best(audio), Spanish.rank(best.name) > Spanish.rank(current?.name) {
+        if let best = Self.best(audio), Language.rank(best.name) > Language.rank(current?.name) {
             player.currentAudioTrackIndex = best.index
             current = best
         }
@@ -283,10 +283,22 @@ final class VLCController: UIViewController {
         let known = current?.name.contains("[") == true
         let isSpanish = Spanish.rank(current?.name) > 0 || (!known && isDubbed)
         if isSpanish {
-            player.currentVideoSubTitleIndex = Self.best(subtitleTracks, forced: true)?.index ?? -1
-        } else if let best = Self.best(subtitleTracks) {
+            let forced = Self.best(subtitleTracks, forced: true).flatMap { Spanish.rank($0.name) > 0 ? $0 : nil }
+            player.currentVideoSubTitleIndex = forced?.index ?? -1
+        } else if let best = Self.best(subtitleTracks), Spanish.rank(best.name) > 0 {
             player.currentVideoSubTitleIndex = best.index
         } else {
+            player.currentVideoSubTitleIndex = -1
+            if known, !Language.isEnglish(current?.name) {
+                subtitles.fallback = { [weak self] in
+                    guard let self else { return }
+                    if let english = Self.best(self.subtitleTracks) {
+                        self.player.currentVideoSubTitleIndex = english.index
+                    } else {
+                        self.subtitles.showBest()
+                    }
+                }
+            }
             subtitles.wantsSpanish = true
         }
     }
@@ -294,9 +306,9 @@ final class VLCController: UIViewController {
     private static func best(_ tracks: [Track], forced: Bool = false) -> Track? {
         let candidates = tracks.filter { track in
             let name = track.name.lowercased()
-            return track.index >= 0 && Spanish.rank(name) > 0 && (name.contains("forced") || name.contains("forzad")) == forced
+            return track.index >= 0 && Language.rank(name) > 0 && (name.contains("forced") || name.contains("forzad")) == forced
         }
-        return candidates.max { Spanish.rank($0.name) < Spanish.rank($1.name) }
+        return candidates.max { Language.rank($0.name) < Language.rank($1.name) }
     }
 
     private func showTracks() {
@@ -319,18 +331,19 @@ final class VLCController: UIViewController {
                 }
             })
         }
-        if !subtitles.tracks.isEmpty {
-            menu.addAction(UIAlertAction(title: "Subtítulos de addons", style: .default) { [weak self] _ in
+        if let notice = subtitles.notice {
+            menu.message = "\(subtitles.title): \(notice)"
+        } else {
+            menu.addAction(UIAlertAction(title: subtitles.title, style: .default) { [weak self] _ in
                 self?.showExternalSubtitles()
             })
         }
-        if menu.actions.isEmpty { menu.message = "Este vídeo no tiene pistas para elegir." }
         menu.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
         present(menu, animated: true)
     }
 
     private func showExternalSubtitles() {
-        let menu = UIAlertController(title: "Subtítulos de addons", message: nil, preferredStyle: .actionSheet)
+        let menu = UIAlertController(title: subtitles.title, message: nil, preferredStyle: .actionSheet)
         menu.addAction(UIAlertAction(title: subtitles.selected == nil ? "✓ Desactivados" : "Desactivados", style: .default) { [weak self] _ in
             self?.subtitles.choose(nil)
         })

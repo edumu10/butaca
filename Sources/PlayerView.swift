@@ -2,19 +2,19 @@ import AVKit
 import SwiftUI
 
 struct SourcesView: View {
-    struct Group: Identifiable {
-        var addon: Addon
-        var sources: [MediaSource]
-        var id: String { addon.id }
-    }
+    /// Resultado de un addon; nil mientras no responde.
+    private enum Answer { case sources([RankedSource]), failed }
 
     /// Cambia si la reproducción pasa a otro episodio.
     @State private var target: PlayTarget
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var library: LibraryStore
-    @State private var groups: [Group] = []
+    @State private var tabs: [Addon] = []
+    @State private var answers: [String: Answer] = [:]
+    @State private var tab: String?
+    @State private var tabChosen = false
+    @State private var showOthers = false
     @State private var loading = true
-    @State private var failed: [String] = []
     @State private var playing: Playback?
     @State private var generation = 0
     @State private var loadedKey: String?
@@ -29,22 +29,15 @@ struct SourcesView: View {
                     Text("Continuará en \(Duration.seconds(p).formatted(.time(pattern: .hourMinuteSecond)))")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(groups) { group in
-                    Text(group.addon.manifest.name).font(.headline).padding(.top, 20)
-                    ForEach(Array(group.sources.enumerated()), id: \.offset) { _, source in row(source, group.addon) }
-                }
-                if loading {
-                    HStack(spacing: 20) { ProgressView(); Text("Buscando fuentes…") }
+                if tabs.isEmpty {
+                    if !loading {
+                        Text("Añade un addon que ofrezca vídeo desde la pestaña Addons.").foregroundStyle(.secondary)
+                    }
                 } else {
-                    if groups.isEmpty {
-                        Text("No hay fuentes para este título. Añade un addon que ofrezca vídeo desde la pestaña Addons.")
-                            .foregroundStyle(.secondary)
-                    }
-                    if !failed.isEmpty {
-                        Text("Sin respuesta: \(failed.joined(separator: ", "))").foregroundStyle(.secondary)
-                    }
-                    Button("Volver a buscar") { Task { await load() } }
+                    tabBar
+                    if let addon = tabs.first(where: { $0.id == tab }) { content(addon) }
                 }
+                if !loading { Button("Volver a buscar") { Task { await load() } } }
             }
             .padding(.vertical, 40)
         }
@@ -55,14 +48,63 @@ struct SourcesView: View {
         }
     }
 
-    private func row(_ source: MediaSource, _ addon: Addon) -> some View {
-        Button {
+    private var tabBar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 24) {
+                ForEach(tabs) { addon in
+                    Button {
+                        tab = addon.id
+                        tabChosen = true
+                        showOthers = false
+                    } label: {
+                        HStack(spacing: 14) {
+                            if addon.id == tab { Image(systemName: "checkmark") }
+                            Text(addon.manifest.name)
+                            switch answers[addon.id] {
+                            case .sources(let list): Text("\(visible(list).count)").foregroundStyle(.secondary)
+                            case .failed: Image(systemName: "exclamationmark.triangle")
+                            case nil: ProgressView()
+                            }
+                        }
+                    }
+                    .accessibilityAddTraits(addon.id == tab ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 20)
+        }
+        .scrollClipDisabled()
+        .focusSection()
+    }
+
+    private func visible(_ list: [RankedSource]) -> [RankedSource] { list.filter { $0.info.language != .other } }
+
+    @ViewBuilder private func content(_ addon: Addon) -> some View {
+        switch answers[addon.id] {
+        case nil:
+            HStack(spacing: 20) { ProgressView(); Text("Buscando fuentes…") }
+        case .failed:
+            Text("\(addon.manifest.name) no ha respondido.").foregroundStyle(.secondary)
+        case .sources(let list):
+            let shown = showOthers ? list : visible(list)
+            let hidden = list.count - shown.count
+            if list.isEmpty { Text("No tiene fuentes para este título.").foregroundStyle(.secondary) }
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, item in row(item, addon) }
+            if hidden > 0 {
+                Button("Mostrar \(hidden) en otros idiomas") { showOthers = true }
+            }
+        }
+    }
+
+    private func row(_ item: RankedSource, _ addon: Addon) -> some View {
+        let source = item.source
+        return Button {
             playing = Playback(addon: addon, source: source, target: target, start: library.resumePosition(target))
         } label: {
             HStack(spacing: 30) {
                 Image(systemName: source.unsupportedReason == nil ? "play.circle" : "nosign")
                 VStack(alignment: .leading) {
                     Text(source.name ?? "Fuente").lineLimit(2)
+                    if !item.info.summary.isEmpty { Text(item.info.summary).font(.callout).bold() }
                     if let detail = source.title ?? source.description {
                         Text(detail).font(.caption).lineLimit(3).foregroundStyle(.secondary)
                     }
@@ -83,32 +125,38 @@ struct SourcesView: View {
         let current = generation
         let target = target
         loading = true
-        failed = []
-        groups = []
-        let candidates = addons.addons.filter {
+        showOthers = false
+        answers = [:]
+        tabs = addons.addons.filter {
             $0.manifest.supports("stream", type: target.meta.type, id: target.videoId)
         }
+        if !tabs.contains(where: { $0.id == tab }) {
+            tab = tabs.first?.id
+            tabChosen = false
+        }
+        let candidates = tabs
         await withTaskGroup(of: (Addon, [MediaSource]?).self) { tasks in
             for addon in candidates {
                 tasks.addTask {
                     (addon, try? await AddonClient.streams(addon, type: target.meta.type, id: target.videoId))
                 }
             }
-            let order = candidates.map(\.id)
-            // Cada addon aparece en cuanto responde, sin esperar al más lento.
+            // Cada addon se rellena en cuanto responde, sin esperar al más lento.
             for await (addon, sources) in tasks {
                 guard current == generation, !Task.isCancelled else { return }
-                guard let sources else { failed.append(addon.manifest.name); continue }
-                if !sources.isEmpty {
-                    groups.append(Group(addon: addon, sources: sources))
-                    groups.sort { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
-                }
+                answers[addon.id] = sources.map { Answer.sources(RankedSource.sort($0, title: target.meta.name)) } ?? .failed
             }
         }
-        if current == generation, !Task.isCancelled {
-            loading = false
-            loadedKey = target.key
-        }
+        guard current == generation, !Task.isCancelled else { return }
+        loading = false
+        loadedKey = target.key
+        // Si la primera pestaña no tiene nada, se abre la primera que sí.
+        if !tabChosen, !hasSources(tab), let useful = tabs.first(where: { hasSources($0.id) }) { tab = useful.id }
+    }
+
+    private func hasSources(_ id: String?) -> Bool {
+        guard let id, case .sources(let list) = answers[id] else { return false }
+        return !visible(list).isEmpty
     }
 }
 
@@ -215,7 +263,7 @@ private struct PlayerController: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        controller.transportBarCustomMenuItems = subtitles.tracks.isEmpty ? [] : [menu]
+        controller.transportBarCustomMenuItems = [menu]
     }
 
     /// Un submenú por idioma, junto a los controles habituales de Apple.
@@ -229,9 +277,13 @@ private struct PlayerController: UIViewControllerRepresentable {
                 }
             })
         }
+        if let notice = subtitles.notice {
+            return UIMenu(title: subtitles.title, image: UIImage(systemName: "text.bubble"),
+                          children: [UIAction(title: notice, attributes: .disabled) { _ in }])
+        }
         var children: [UIMenuElement] = [off]
         for language in languages { children.append(language) }
-        return UIMenu(title: "Subtítulos de addons", image: UIImage(systemName: "text.bubble"), children: children)
+        return UIMenu(title: subtitles.title, image: UIImage(systemName: "text.bubble"), children: children)
     }
 }
 
@@ -350,14 +402,23 @@ final class PlayerModel: ObservableObject {
             spoken = [try? await track.load(.extendedLanguageTag), try? await track.load(.languageCode)].compactMap { $0 ?? nil }
         }
         let known = spoken.filter { $0 != "und" }
-        let isSpanish = known.isEmpty ? Spanish.isDubbed(source) : known.contains { Spanish.rank($0) > 0 }
+        let isSpanish = known.isEmpty ? Spanish.isDubbed(source, title: target.meta.name) : known.contains { Spanish.rank($0) > 0 }
         guard !target.isLive else { return }
         let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
         if isSpanish {
             if let legible { item.select(nil, in: legible) }
-        } else if let legible, let best = Self.best(legible) {
+        } else if let legible, let best = Self.best(legible), Self.names(best).contains(where: { Spanish.rank($0) > 0 }) {
             item.select(best, in: legible)
         } else {
+            if !known.isEmpty, !known.contains(where: Language.isEnglish) {
+                subtitles?.fallback = { [weak self] in
+                    if let legible, let english = Self.best(legible) {
+                        item.select(english, in: legible)
+                    } else {
+                        self?.subtitles?.showBest()
+                    }
+                }
+            }
             subtitles?.wantsSpanish = true
         }
     }
@@ -369,7 +430,7 @@ final class PlayerModel: ObservableObject {
     private static func best(_ group: AVMediaSelectionGroup) -> AVMediaSelectionOption? {
         func rank(_ option: AVMediaSelectionOption) -> Int {
             // Los forzados solo traducen carteles.
-            option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) ? 0 : names(option).map(Spanish.rank).max() ?? 0
+            option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) ? 0 : names(option).map(Language.rank).max() ?? 0
         }
         return group.options.max { rank($0) < rank($1) }.flatMap { rank($0) > 0 ? $0 : nil }
     }

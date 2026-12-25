@@ -1,0 +1,111 @@
+import Foundation
+
+/// Lo que se deduce del texto de una fuente. Los addons no tienen un campo para el idioma ni la calidad.
+struct SourceInfo {
+    enum Language: Int { case castilian, latin, english, unknown, other }
+
+    var language = Language.unknown
+    /// Líneas verticales; 0 si no se sabe y -1 si está grabada en un cine.
+    var quality = 0
+    var gigabytes = 0.0
+    var isWolfmax = false
+
+    /// `title` es el de la película: «The Italian Job» no está en italiano.
+    init(_ source: MediaSource, title: String = "") {
+        var text = [source.name, source.title, source.description, source.behaviorHints?.filename]
+            .compactMap { $0 }.joined(separator: "\n").lowercased()
+        isWolfmax = text.contains("wolfmax")
+        gigabytes = Self.size(source.behaviorHints?.videoSize, text)
+
+        // «Subs español» habla de los subtítulos, no del audio.
+        for pattern in [#"\bsub(s|t[ií]tulos)?[\s.:_-]*(en\s+)?(esp(añol|anol)?|castellano|spa(nish)?|latino|ingl[eé]s|eng(lish)?)\b"#,
+                        #"\b(spanish|esp|spa|english|eng)[\s._-]+subs?\b"#] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        let words = Self.words(text)
+        quality = Self.quality(words)
+        language = Self.language(words.subtracting(Self.words(title.lowercased())), flags: Self.flags(text), wolfmax: isWolfmax)
+    }
+
+    var isSpanish: Bool { language == .castilian || language == .latin }
+
+    var summary: String {
+        var parts: [String] = []
+        switch language {
+        case .castilian: parts.append("Español")
+        case .latin: parts.append("Español latino")
+        case .english: parts.append("Inglés")
+        case .unknown, .other: break
+        }
+        switch quality {
+        case 2160...: parts.append("4K")
+        case 1...: parts.append("\(quality)p")
+        case ..<0: parts.append("Grabada en cine")
+        default: break
+        }
+        if gigabytes > 0 { parts.append("\(gigabytes.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "es")))) GB") }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.components(separatedBy: CharacterSet.alphanumerics.inverted))
+    }
+
+    private static func quality(_ words: Set<String>) -> Int {
+        if !words.isDisjoint(with: ["cam", "camrip", "hdcam", "telesync", "hdts", "telecine", "screener", "scr"]) { return -1 }
+        if !words.isDisjoint(with: ["2160p", "4k", "uhd"]) { return 2160 }
+        return [1440, 1080, 720, 576, 480, 360].first { words.contains("\($0)p") || words.contains("\($0)i") } ?? 0
+    }
+
+    private static func size(_ bytes: Int?, _ text: String) -> Double {
+        if let bytes, bytes > 0 { return Double(bytes) / 1_073_741_824 }
+        guard let range = text.range(of: #"\d+([.,]\d+)?\s*[gm]i?b\b"#, options: .regularExpression) else { return 0 }
+        let found = text[range]
+        let number = Double(found.prefix { $0.isNumber || $0 == "." || $0 == "," }.replacingOccurrences(of: ",", with: ".")) ?? 0
+        return found.contains("g") ? number : number / 1024
+    }
+
+    private static func flags(_ text: String) -> Set<String> {
+        Set(text.filter { character in
+            character.unicodeScalars.count == 2 && character.unicodeScalars.allSatisfy { (0x1F1E6...0x1F1FF).contains($0.value) }
+        }.map { String($0) })
+    }
+
+    private static func language(_ words: Set<String>, flags: Set<String>, wolfmax: Bool) -> Language {
+        // VOSE: versión original con subtítulos en español.
+        let original = !words.isDisjoint(with: ["vose", "vos", "vosi", "subtitulado", "subtitulada"])
+        if !original {
+            if wolfmax || flags.contains("🇪🇸") || !words.isDisjoint(with: ["castellano", "castilian"]) { return .castilian }
+            if flags.contains("🇲🇽") || !words.isDisjoint(with: ["latino", "latam"]) { return .latin }
+            if !words.isDisjoint(with: ["español", "espanol", "spanish", "esp", "spa"]) { return .castilian }
+        }
+        if !flags.isDisjoint(with: ["🇬🇧", "🇺🇸"]) || !words.isDisjoint(with: ["english", "inglés", "ingles", "eng"]) { return .english }
+        // Con varios idiomas puede estar el español o el inglés.
+        if original || !words.isDisjoint(with: ["multi", "dual"]) { return .unknown }
+        let others: Set = ["italian", "italiano", "ita", "french", "truefrench", "vff", "vostfr", "german", "deutsch", "hindi", "tamil",
+                           "telugu", "malayalam", "russian", "rus", "ukrainian", "ukr", "portuguese", "dublado", "polish", "turkish",
+                           "korean", "japanese", "chinese", "arabic", "dutch", "czech", "hungarian", "greek"]
+        return flags.isEmpty && words.isDisjoint(with: others) ? .unknown : .other
+    }
+}
+
+struct RankedSource {
+    var source: MediaSource
+    var info: SourceInfo
+
+    /// Wolfmax, castellano, latino, inglés y sin idioma indicado; en cada grupo, de más a menos calidad.
+    /// Lo que no se puede reproducir va al final.
+    static func sort(_ sources: [MediaSource], title: String) -> [RankedSource] {
+        sources.map { RankedSource(source: $0, info: SourceInfo($0, title: title)) }.enumerated()
+            .sorted { a, b in
+                let first = a.element.key + [Double(a.offset)], second = b.element.key + [Double(b.offset)]
+                return first.lexicographicallyPrecedes(second)
+            }
+            .map(\.element)
+    }
+
+    private var key: [Double] {
+        [source.unsupportedReason == nil ? 0 : 1, info.isWolfmax ? 0 : 1, Double(info.language.rawValue),
+         -Double(info.quality), -info.gigabytes]
+    }
+}

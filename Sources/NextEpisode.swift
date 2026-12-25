@@ -84,7 +84,8 @@ struct NextEpisodeView: View {
         .task {
             let streams = try? await AddonClient.streams(finished.addon, type: next.meta.type, id: next.videoId)
             guard !Task.isCancelled else { return }
-            search = streams.flatMap(finished.source.equivalent(in:)).map(Search.found) ?? .missing
+            let ranked = RankedSource.sort(streams ?? [], title: next.meta.name).map(\.source)
+            search = finished.source.equivalent(in: ranked).map(Search.found) ?? .missing
             if seconds == 0 { playIfFound() }
         }
         .task {

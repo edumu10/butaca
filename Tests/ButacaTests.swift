@@ -187,6 +187,28 @@ final class LanguageTests: XCTestCase {
         XCTAssertFalse(Spanish.isDubbed(try source("Movie 1080p English")))
     }
 
+    func testSourceOrder() throws {
+        func item(_ name: String, _ extra: String = "") throws -> MediaSource {
+            try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["name": name, "title": extra, "url": "https://a.com/1"]))
+        }
+        let sources = try [
+            item("sin idioma", "Movie 2160p"), item("italiano", "Movie 2160p 🇮🇹"), item("inglés", "Movie 1080p 🇬🇧"),
+            item("español 720", "Peli 720p Castellano"), item("español 4K", "Peli 2160p 💾 20.5 GB 🇬🇧 / 🇪🇸"),
+            item("español 4K grande", "Peli 4K 💾 60,1 GB Castellano +Subs"), item("latino", "Peli 2160p Latino"),
+            item("wolfmax", "Peli 1080p www.Wolfmax4k.com"), item("subs", "Movie 1080p English subs español")
+        ]
+        XCTAssertEqual(RankedSource.sort(sources, title: "").map { $0.source.name }, [
+            "wolfmax", "español 4K grande", "español 4K", "español 720", "latino", "inglés", "subs", "sin idioma", "italiano"])
+    }
+
+    func testSourceInfo() throws {
+        XCTAssertEqual(SourceInfo(try source("The Italian Job 1080p"), title: "The Italian Job").language, .unknown)
+        XCTAssertEqual(SourceInfo(try source("Film 1080p ITA")).language, .other)
+        XCTAssertEqual(SourceInfo(try source("Film MULTI 1080p FRENCH")).language, .unknown)
+        XCTAssertEqual(SourceInfo(try source("Movie HDCAM 1080p")).quality, -1)
+        XCTAssertEqual(SourceInfo(try source("Peli 2160p Castellano 700 MB")).summary, "Español · 4K · 0,7 GB")
+    }
+
     func testParsesSubtitles() {
         let srt = "\u{FEFF}1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hola</i>\r\n¿qué tal?\r\n\r\n2\r\n01:00:00,000 --> 01:00:01,000\r\n{\\an8}Adiós &amp; fin\r\n"
         XCTAssertEqual(Cue.parse(Data(srt.utf8)), [
@@ -201,7 +223,8 @@ final class LanguageTests: XCTestCase {
 private final class FakeSeries: URLProtocol {
     static let bodies = [
         "/manifest.json": #"{"id":"s","name":"S","version":"1","types":["series"],"resources":["meta","subtitles"],"catalogs":[]}"#,
-        "/subtitles/series/tt1:1:1/filename=a.mkv.json": #"{"subtitles":[{"id":"1","url":"https://serie.test/en.srt","lang":"eng"},{"id":"2","url":"https://serie.test/lat.srt","lang":"es-419"},{"id":"3","url":"https://serie.test/es.srt","lang":"spa"}]}"#,
+        "/subtitles/series/tt1:1:1/filename=a.mkv.json": #"{"subtitles":[{"id":"1","url":"https://serie.test/en.srt","lang":"eng"},{"id":"9","url":"https://serie.test/fr.srt","lang":"fre"},{"id":"2","url":"https://serie.test/lat.srt","lang":"es-419"},{"id":"3","url":"https://serie.test/es.srt","lang":"spa"}]}"#,
+        "/subtitles/series/tt1:2:1.json": #"{"subtitles":[{"id":"1","url":"https://serie.test/en.srt","lang":"eng"}]}"#,
         "/es.srt": "1\n00:00:01,000 --> 00:00:02,000\nHola\n",
         "/meta/series/tt1.json": #"{"meta":{"id":"tt1","type":"series","name":"Serie","videos":[{"id":"tt1:2:1","title":"Vuelta","season":2,"episode":1},{"id":"tt1:1:1","title":"Uno","season":1,"episode":1},{"id":"tt1:0:1","season":0,"episode":1}]}}"#
     ]
@@ -230,7 +253,9 @@ final class SeriesTests: XCTestCase {
         let addon = try await AddonClient.addon(from: "https://serie.test")
         let subtitles = ExternalSubtitles()
         await subtitles.load(try source(#"{"url":"https://a.com/1","behaviorHints":{"filename":"a.mkv"}}"#), target: target, addons: [addon])
-        XCTAssertEqual(subtitles.languages.map(\.name).prefix(2), ["Español", "Español latino"])
+        XCTAssertEqual(subtitles.languages.map(\.name), ["Español", "Español latino", "Inglés"])
+        XCTAssertEqual(subtitles.title, "S")
+        XCTAssertNil(subtitles.notice)
         XCTAssertNil(subtitles.selected, "Solo se activan si hacen falta")
 
         subtitles.wantsSpanish = true
@@ -241,6 +266,22 @@ final class SeriesTests: XCTestCase {
         XCTAssertEqual(subtitles.view.text, "Hola")
         subtitles.update(time: 2.5)
         XCTAssertNil(subtitles.view.text)
+    }
+
+    func testSubtitlesFoundWithoutFileDetailsAndEnglishFallback() async throws {
+        let addon = try await AddonClient.addon(from: "https://serie.test")
+        let subtitles = ExternalSubtitles()
+        var fellBack = false
+        subtitles.fallback = { fellBack = true }
+        subtitles.wantsSpanish = true
+        let second = PlayTarget(meta: target.meta, videoId: "tt1:2:1", title: "Vuelta")
+        await subtitles.load(try source(#"{"url":"https://a.com/1","behaviorHints":{"filename":"raro.mkv"}}"#), target: second, addons: [addon])
+        XCTAssertEqual(subtitles.languages.map(\.name), ["Inglés"])
+        XCTAssertTrue(fellBack)
+
+        let nothing = ExternalSubtitles()
+        await nothing.load(try source(#"{"url":"https://a.com/1"}"#), target: second, addons: [])
+        XCTAssertNotNil(nothing.notice)
     }
 
     func testNextEpisode() async throws {

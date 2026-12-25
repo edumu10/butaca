@@ -15,19 +15,28 @@ enum Spanish {
     }
 
     /// Muchos vídeos no indican el idioma del audio, pero sí el nombre de la fuente.
-    static func isDubbed(_ source: MediaSource) -> Bool {
-        let text = [source.name, source.title, source.description, source.behaviorHints?.filename]
-            .compactMap { $0 }.joined(separator: " ").lowercased()
-        let words = Set(text.components(separatedBy: CharacterSet.alphanumerics.inverted))
-        // «VOSE» o «sub español» hablan de los subtítulos, no del audio.
-        guard words.isDisjoint(with: ["vose", "sub", "subs", "subtitulado", "subtítulos", "subtitulos"]) else { return false }
-        return text.contains("🇪🇸") || !words.isDisjoint(with: ["castellano", "español", "espanol", "spanish", "latino"])
+    static func isDubbed(_ source: MediaSource, title: String = "") -> Bool { SourceInfo(source, title: title).isSpanish }
+}
+
+enum Language {
+    static func isEnglish(_ text: String?) -> Bool {
+        guard let text = text?.lowercased() else { return false }
+        return !Set(text.components(separatedBy: CharacterSet.alphanumerics.inverted))
+            .isDisjoint(with: ["en", "eng", "english", "inglés", "ingles"])
+    }
+
+    /// Castellano, español latino, inglés y 0 para el resto.
+    static func rank(_ text: String?) -> Int {
+        let spanish = Spanish.rank(text)
+        return spanish > 0 ? spanish + 1 : (isEnglish(text) ? 1 : 0)
     }
 }
 
 struct SubtitleTrack: Decodable, Hashable {
     var url: String
     var lang: String
+    /// Nombre del addon que lo ofrece.
+    var origin: String?
 
     enum CodingKeys: String, CodingKey { case url, lang }
 
@@ -100,29 +109,42 @@ struct Cue: Equatable {
 /// Subtítulos de los addons. Se dibujan encima del vídeo, igual con AVPlayer que con VLC.
 @MainActor
 final class ExternalSubtitles: ObservableObject {
-    struct Language {
+    struct LanguageGroup {
         var name: String
         var tracks: [SubtitleTrack]
     }
 
     @Published private(set) var tracks: [SubtitleTrack] = []
     @Published private(set) var selected: SubtitleTrack?
+    /// Por qué no hay nada que elegir, o nil si lo hay.
+    @Published private(set) var notice: String? = "Buscando…"
     let view = SubtitleView()
 
     private var cues: [Cue] = []
     private var chosenByHand = false
+    private var finished = false
+    /// Qué hacer si no hay ninguno en español. Lo pone el reproductor cuando el audio tampoco está en inglés.
+    var fallback: (() -> Void)?
     /// Lo activa el reproductor si ni el audio ni los subtítulos del vídeo están en español.
     var wantsSpanish = false { didSet { selectAutomatically() } }
 
-    /// Español primero; dentro de cada idioma, el orden que da el addon.
-    var languages: [Language] {
+    var title: String {
+        let origins = tracks.compactMap(\.origin).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return origins.isEmpty ? "Subtítulos externos" : origins.joined(separator: ", ")
+    }
+
+    /// Español primero y luego inglés; dentro de cada idioma, el orden que da el addon.
+    var languages: [LanguageGroup] {
         var names: [String] = []
         for track in tracks where !names.contains(track.language) { names.append(track.language) }
-        return names.map { name in Language(name: name, tracks: tracks.filter { $0.language == name }) }
+        return names.map { name in LanguageGroup(name: name, tracks: tracks.filter { $0.language == name }) }
     }
 
     func load(_ source: MediaSource, target: PlayTarget, addons: [Addon]) async {
-        guard !target.isLive else { return }
+        guard !target.isLive else {
+            notice = "No hay subtítulos para canales en directo"
+            return
+        }
         var found = source.subtitles
         let hints = source.behaviorHints
         var extra: [(String, String)] = []
@@ -134,25 +156,49 @@ final class ExternalSubtitles: ObservableObject {
         await withTaskGroup(of: [SubtitleTrack].self) { [extra] group in
             for addon in able {
                 group.addTask {
-                    (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: extra)) ?? []
+                    var tracks = (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: extra)) ?? []
+                    if tracks.isEmpty, !extra.isEmpty {
+                        // Algunos addons no encuentran nada con los datos del archivo, pero sí con el título.
+                        tracks = (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: [])) ?? []
+                    }
+                    return tracks.map { track in
+                        var track = track
+                        track.origin = addon.manifest.name
+                        return track
+                    }
                 }
             }
             for await more in group { found += more }
         }
         guard !Task.isCancelled else { return }
+        finished = true
         add(found)
+        if tracks.isEmpty {
+            notice = able.isEmpty ? "Instala un addon de subtítulos, como OpenSubtitles" : "No hay subtítulos en español ni en inglés"
+        }
     }
 
     private func add(_ found: [SubtitleTrack]) {
-        tracks = found.unique(by: \.url).enumerated()
-            .sorted { (-Spanish.rank($0.element.lang), $0.offset) < (-Spanish.rank($1.element.lang), $1.offset) }
+        tracks = found.unique(by: \.url).filter { Language.rank($0.lang) > 0 }.enumerated()
+            .sorted { (-Language.rank($0.element.lang), $0.offset) < (-Language.rank($1.element.lang), $1.offset) }
             .map(\.element)
+        if !tracks.isEmpty { notice = nil }
         selectAutomatically()
     }
 
     private func selectAutomatically() {
-        guard wantsSpanish, !chosenByHand, selected == nil,
-              let best = tracks.first, Spanish.rank(best.lang) > 0 else { return }
+        guard wantsSpanish, !chosenByHand, selected == nil else { return }
+        if let best = tracks.first, Spanish.rank(best.lang) > 0 {
+            Task { await show(best) }
+        } else if finished, let fallback {
+            self.fallback = nil
+            fallback()
+        }
+    }
+
+    /// El mejor que haya, aunque esté en inglés.
+    func showBest() {
+        guard !chosenByHand, let best = tracks.first else { return }
         Task { await show(best) }
     }
 
