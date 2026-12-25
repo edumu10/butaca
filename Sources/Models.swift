@@ -234,6 +234,9 @@ struct Video: Codable, Hashable, Identifiable {
         return format.date(from: released)
     }
 
+    /// Si el addon no da la fecha, se supone que ya está.
+    func isReleased(_ now: Date = Date()) -> Bool { releaseDate.map { $0 <= now } ?? true }
+
     /// «1x03», o nil si el addon no numera los episodios.
     var number: String? { episode.map { "\(season ?? 1)x\(String(format: "%02d", $0))" } }
 
@@ -325,6 +328,12 @@ struct WatchProgress: Codable, Hashable {
     var key: String { "\(meta.type)|\(videoId)" }
     var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isFinished: Bool { fraction > 0.92 }
+}
+
+/// Lo que se ha visto de una película o una serie.
+struct WatchedTitle: Codable, Hashable {
+    var meta: Meta
+    var ids: Set<String>
 }
 
 /// Lo que se va a reproducir: una película, un canal o un episodio.

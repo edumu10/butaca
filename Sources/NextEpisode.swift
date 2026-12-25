@@ -10,6 +10,13 @@ struct Playback: Identifiable {
 }
 
 extension Meta {
+    /// El episodio y todos los anteriores, sin especiales ni lo que aún no se ha estrenado.
+    func episodes(upTo video: Video, now: Date = Date()) -> [Video] {
+        let place = (video.season ?? 1, video.episode ?? 0)
+        let before = videos.filter { ($0.season ?? 1) > 0 && ($0.season ?? 1, $0.episode ?? 0) < place && $0.isReleased(now) }
+        return before + [video]
+    }
+
     /// El episodio que sigue, también en la temporada siguiente. No incluye especiales ni lo que aún no se ha estrenado.
     func episode(after videoId: String, now: Date = Date()) -> Video? {
         let ordered = videos.filter { ($0.season ?? 1) > 0 }

@@ -4,15 +4,23 @@ import SwiftUI
 @main
 struct ButacaApp: App {
     @StateObject private var addons: AddonStore
-    @StateObject private var library = LibraryStore()
+    @StateObject private var library: LibraryStore
     @StateObject private var server: AddonServer
-    @StateObject private var updater = Updater()
+    @StateObject private var updater: Updater
+    @StateObject private var newEpisodes = NewEpisodesStore()
     @Environment(\.scenePhase) private var phase
 
     init() {
         let store = AddonStore()
         _addons = StateObject(wrappedValue: store)
-        _server = StateObject(wrappedValue: AddonServer(store: store))
+        let library = LibraryStore()
+        _library = StateObject(wrappedValue: library)
+        let updater = Updater()
+        _updater = StateObject(wrappedValue: updater)
+        let server = AddonServer(store: store, library: library)
+        // El permiso no se puede mostrar encima de un vídeo.
+        server.isBusy = { updater.playing }
+        _server = StateObject(wrappedValue: server)
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 256 << 20)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     }
@@ -24,6 +32,8 @@ struct ButacaApp: App {
                 .environmentObject(library)
                 .environmentObject(server)
                 .environmentObject(updater)
+                .environmentObject(newEpisodes)
+                .modifier(ApprovalPrompt(server: server))
                 .onChange(of: phase, initial: true) { _, phase in
                     // tvOS corta la conexión al suspender la app, así que se abre de nuevo al volver.
                     if phase == .active {
@@ -44,6 +54,31 @@ struct ButacaApp: App {
 
 /// Las pruebas se ejecutan dentro de la app, que no debe intentar actualizarse mientras tanto.
 private let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+/// La página del navegador no pide contraseña: la copia, que lleva claves, se autoriza desde el sofá.
+/// No es una alerta porque tvOS pone el foco en aceptar, y una pulsación perdida no debe hacerlo.
+private struct ApprovalPrompt: ViewModifier {
+    @ObservedObject var server: AddonServer
+    @FocusState private var refuse: Bool
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: Binding(get: { server.approval }, set: { new in
+            if new == nil, let approval = server.approval { server.decide(false, approval.id) }
+        })) { approval in
+            VStack(spacing: 40) {
+                Text(approval.title).font(.title2).bold()
+                Text(approval.message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 1000)
+                HStack(spacing: 40) {
+                    Button("No") { server.decide(false, approval.id) }.focused($refuse)
+                    Button(approval.button) { server.decide(true, approval.id) }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .presentationBackground(.regularMaterial)
+            .defaultFocus($refuse, true)
+        }
+    }
+}
 
 private struct InstallingView: View {
     var message: String?

@@ -10,12 +10,34 @@ final class AddonServer: ObservableObject {
     @Published private(set) var address: String?
     private(set) var port: UInt16?
 
+    /// Lo que alguien pide desde el navegador y hay que aceptar en la tele.
+    struct Approval: Identifiable, Equatable {
+        enum Kind { case backup, restore }
+        let id = UUID()
+        var kind: Kind
+
+        var title: String { kind == .backup ? "¿Descargar la copia de seguridad?" : "¿Restaurar la copia de seguridad?" }
+        var button: String { kind == .backup ? "Permitir" : "Restaurar" }
+        var message: String {
+            switch kind {
+            case .backup: "Lo han pedido desde un navegador de tu red. El archivo lleva las direcciones de tus addons, que pueden incluir claves personales."
+            case .restore: "Lo han pedido desde un navegador de tu red. Se sustituirán tus addons, Mi lista, lo visto y por dónde vas."
+            }
+        }
+    }
+
+    @Published private(set) var approval: Approval?
+    private var answer: CheckedContinuation<Bool, Never>?
+    var isBusy: () -> Bool = { false }
+
     private let store: AddonStore
+    private let library: LibraryStore
     private let wantedPort: NWEndpoint.Port
     private var listener: NWListener?
 
-    init(store: AddonStore, port: NWEndpoint.Port = 8080) {
+    init(store: AddonStore, library: LibraryStore, port: NWEndpoint.Port = 8080) {
         self.store = store
+        self.library = library
         wantedPort = port
     }
 
@@ -35,6 +57,7 @@ final class AddonServer: ObservableObject {
     }
 
     func stop() {
+        if let approval { decide(false, approval.id) }
         listener?.cancel()
         listener = nil
         port = nil
@@ -127,9 +150,46 @@ final class AddonServer: ObservableObject {
             }
             store.remove(addon)
             return list()
+        case ("POST", "/api/backup"):
+            if let refusal = await askPermission(.backup) { return refusal }
+            guard let data = try? JSONEncoder().encode(Backup(addons: store, library: library)) else { return .error(500, "No se ha podido crear la copia.") }
+            return HTTPResponse(status: 200, type: "application/json; charset=utf-8", body: data)
+        case ("POST", "/api/restore"):
+            let backup: Backup
+            do { backup = try Backup.read(request.body) } catch { return .error(422, error.localizedDescription) }
+            if let refusal = await askPermission(.restore) { return refusal }
+            backup.restore(addons: store, library: library)
+            return list()
         default:
             return .error(404, "No existe.")
         }
+    }
+
+    // MARK: Permiso
+
+    /// Pregunta en la tele. Devuelve la respuesta de error, o nil si se acepta.
+    private func askPermission(_ kind: Approval.Kind) async -> HTTPResponse? {
+        guard !isBusy() else { return .error(409, "Hay un vídeo en marcha. Sal de él en el Apple TV y vuelve a intentarlo.") }
+        guard answer == nil else { return .error(409, "Ya hay una petición esperando en el Apple TV.") }
+        let approval = Approval(kind: kind)
+        // Menos que lo que dura la conexión, para poder contestar.
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            if !Task.isCancelled { self?.decide(false, approval.id) }
+        }
+        defer { timeout.cancel() }
+        let accepted = await withCheckedContinuation { continuation in
+            answer = continuation
+            self.approval = approval
+        }
+        return accepted ? nil : .error(403, "No se ha aceptado en el Apple TV.")
+    }
+
+    func decide(_ accepted: Bool, _ id: UUID) {
+        guard approval?.id == id, let answer else { return }
+        self.answer = nil
+        approval = nil
+        answer.resume(returning: accepted)
     }
 
     /// No incluye la dirección completa: puede llevar claves de otros servicios.
@@ -154,7 +214,7 @@ struct HTTPRequest {
     var body: Data
 
     static func parse(_ data: Data) -> Result {
-        let limit = 65536
+        let limit = 65536, bodyLimit = 4 << 20
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return data.count > limit ? .invalid : .incomplete }
         guard let head = String(data: data[..<end.lowerBound], encoding: .utf8) else { return .invalid }
         var lines = head.components(separatedBy: "\r\n")
@@ -167,7 +227,7 @@ struct HTTPRequest {
             headers[parts[0].lowercased()] = parts[1].trimmingCharacters(in: .whitespaces)
         }
         let length = headers["content-length"].map { Int($0) ?? -1 } ?? 0
-        guard (0...limit).contains(length) else { return .invalid }
+        guard (0...bodyLimit).contains(length) else { return .invalid }
         let body = data[end.upperBound...]
         guard body.count >= length else { return .incomplete }
         let path = first[1].split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"

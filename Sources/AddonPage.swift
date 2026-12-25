@@ -5,7 +5,7 @@ enum AddonPage {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Butaca: addons</title>
+<title>Butaca</title>
 <style>
 :root { color-scheme: dark; --bg: #14121f; --card: #211d33; --line: #3a3454; --text: #fff0d6; --soft: #b9b0cc; --red: #e23a4a; }
 * { box-sizing: border-box; }
@@ -23,6 +23,8 @@ button:disabled { opacity: .5; cursor: default; }
 button.quiet { padding: 9px 16px; background: none; color: var(--text); border: 1px solid var(--line); }
 button.quiet:hover { border-color: var(--red); }
 :focus-visible { outline: 3px solid #ffb3a8; outline-offset: 2px; }
+#file { display: none; }
+.row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
 #status { min-height: 26px; margin-top: 12px; }
 #status.bad { color: #ff9b9b; }
 ul { list-style: none; margin: 0; padding: 0; }
@@ -43,19 +45,29 @@ li p { font-size: 15px; }
 <p id="status" role="status"></p>
 <h2>Instalados</h2>
 <ul id="list"></ul>
+<h2>Copia de seguridad</h2>
+<p>Guarda tus addons, Mi lista, lo visto y por dónde vas. Tendrás que aceptarlo en el Apple TV. Las direcciones de los addons pueden llevar claves tuyas: no compartas el archivo.</p>
+<div class="row">
+<button id="save">Descargar copia</button>
+<button id="load" class="quiet">Restaurar copia…</button>
+<input id="file" type="file" accept=".json,application/json" aria-label="Archivo de la copia">
+</div>
+<p id="backup" role="status"></p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 function say(text, bad) { $("status").textContent = text; $("status").className = bad ? "bad" : ""; }
-async function call(path, body) {
+function note(text, bad) { $("backup").textContent = text; $("backup").style.color = bad ? "#ff9b9b" : ""; }
+async function send(path, body) {
   let response;
   try {
     response = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   } catch { throw new Error("El Apple TV no responde. Comprueba que Butaca está abierta."); }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
-  draw(data.addons);
+  return data;
 }
+async function call(path, body) { draw((await send(path, body)).addons); }
 function draw(addons) {
   $("list").replaceChildren(...addons.map(addon => {
     const item = document.createElement("li"), text = document.createElement("div");
@@ -86,6 +98,30 @@ $("form").onsubmit = async event => {
   try { await call("/api/addons", { url: $("url").value }); $("url").value = ""; say("Addon instalado."); }
   catch (error) { say(error.message, true); }
   $("add").disabled = false;
+};
+async function backup(work) {
+  $("save").disabled = $("load").disabled = true;
+  note("Acéptalo en el Apple TV…");
+  try { note(await work()); } catch (error) { note(error.message, true); }
+  $("save").disabled = $("load").disabled = false;
+}
+$("save").onclick = () => backup(async () => {
+  const data = await send("/api/backup", {});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+  link.download = "butaca-" + new Date().toISOString().slice(0, 10) + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  return "Copia descargada.";
+});
+$("load").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("file").value = "";
+  if (!file || !confirm("Se sustituirá lo que hay ahora en Butaca por la copia. ¿Seguir?")) return;
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { return note("Ese archivo no es una copia de Butaca.", true); }
+  backup(async () => { await call("/api/restore", data); return "Copia restaurada."; });
 };
 call("/api/addons").catch(error => say(error.message, true));
 </script>

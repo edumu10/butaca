@@ -23,6 +23,7 @@ struct PosterCard: View {
     static let width: CGFloat = 220
     var meta: Meta
     var caption: String?
+    @EnvironmentObject private var library: LibraryStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,6 +31,9 @@ struct PosterCard: View {
                 RemoteImage(url: meta.poster)
                     .frame(width: Self.width, height: Self.width * 1.5)
                     .clipped()
+                    .overlay(alignment: .topTrailing) {
+                        if meta.type == "movie", library.isWatched(meta, meta.id) { WatchedMark() }
+                    }
             }
             .buttonStyle(.card)
             .accessibilityLabel(meta.name)
@@ -41,6 +45,18 @@ struct PosterCard: View {
             if let caption { Text(caption).font(.caption2).lineLimit(1).foregroundStyle(.secondary) }
         }
         .frame(width: Self.width)
+    }
+}
+
+struct WatchedMark: View {
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, .green)
+            .font(.title3)
+            .shadow(radius: 6)
+            .padding(12)
+            .accessibilityLabel("Visto")
     }
 }
 

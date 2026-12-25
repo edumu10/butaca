@@ -65,6 +65,11 @@ final class AddonStore: ObservableObject {
         save()
     }
 
+    func replace(with new: [Addon]) {
+        addons = new.unique(by: \.base)
+        save()
+    }
+
     private func save() {
         guard let data = try? JSONEncoder().encode(addons) else { return }
         defaults.set(data, forKey: key)
@@ -76,6 +81,7 @@ final class AddonStore: ObservableObject {
 final class LibraryStore: ObservableObject {
     @Published private(set) var items: [Meta] = []
     @Published private(set) var progress: [String: WatchProgress] = [:]
+    @Published private(set) var watched: [String: WatchedTitle] = [:]
     private let defaults: UserDefaults
     private let maxProgress = 200
     /// tvOS cierra las apps que guardan demasiado en UserDefaults.
@@ -85,6 +91,65 @@ final class LibraryStore: ObservableObject {
         self.defaults = defaults
         items = load([Meta].self, "library") ?? []
         progress = load([String: WatchProgress].self, "progress") ?? [:]
+        if let saved = load([String: WatchedTitle].self, "watched") {
+            watched = saved
+        } else {
+            // Antes de la 0.9.0 lo terminado solo constaba en el progreso.
+            for item in progress.values where item.isFinished { insertWatched(item.meta, [item.videoId]) }
+            store(watched, "watched")
+        }
+    }
+
+    // MARK: Visto
+
+    func isWatched(_ meta: Meta, _ videoId: String) -> Bool { watched[meta.key]?.ids.contains(videoId) == true }
+
+    /// Al marcar o desmarcar a mano se olvida por dónde iba.
+    func setWatched(_ meta: Meta, _ ids: [String], _ isWatched: Bool) {
+        if isWatched {
+            insertWatched(meta, ids)
+        } else if var title = watched[meta.key] {
+            title.ids.subtract(ids)
+            watched[meta.key] = title.ids.isEmpty ? nil : title
+        }
+        for id in ids { progress["\(meta.type)|\(id)"] = nil }
+        store(watched, "watched")
+        store(progress, "progress")
+    }
+
+    private func insertWatched(_ meta: Meta, _ ids: [String]) {
+        var title = watched[meta.key] ?? WatchedTitle(meta: meta.compact, ids: [])
+        title.ids.formUnion(ids)
+        watched[meta.key] = title
+    }
+
+    /// Las series de Mi lista y las que se han empezado, sin repetir.
+    var followedSeries: [Meta] {
+        let started = progress.values.sorted { $0.updated > $1.updated }.map(\.meta)
+        let seen = watched.values.map(\.meta).sorted { $0.key < $1.key }
+        return (items + started + seen).filter { $0.type == "series" }.unique(by: \.key)
+    }
+
+    /// Lo que toca ver de una serie: lo que está a medias, lo primero sin ver tras lo último visto, o el principio.
+    func upNext(_ meta: Meta, now: Date = Date()) -> Video? {
+        let last = progress.values.filter { $0.meta.key == meta.key }.max { $0.updated < $1.updated }
+        if let last, !last.isFinished, let video = meta.videos.first(where: { $0.id == last.videoId }) { return video }
+        let regular = meta.seasons.filter { $0 > 0 }.flatMap { meta.episodes(season: $0) }
+        let released = regular.filter { $0.isReleased(now) }
+        guard let i = released.lastIndex(where: { isWatched(meta, $0.id) }) else {
+            return released.first ?? regular.first ?? meta.seasons.first.flatMap { meta.episodes(season: $0).first }
+        }
+        return released[i...].first { !isWatched(meta, $0.id) } ?? released[i]
+    }
+
+    func replace(items: [Meta], progress: [String: WatchProgress], watched: [String: WatchedTitle]) {
+        self.items = Array(items.unique(by: \.key).prefix(maxItems))
+        let recent = progress.sorted { $0.value.updated > $1.value.updated }.prefix(maxProgress)
+        self.progress = Dictionary(uniqueKeysWithValues: recent.map { ($0.key, $0.value) })
+        self.watched = watched
+        store(self.items, "library")
+        store(self.progress, "progress")
+        store(self.watched, "watched")
     }
 
     /// Lo último a medias de cada título, de más reciente a más antiguo.
@@ -116,6 +181,10 @@ final class LibraryStore: ObservableObject {
             progress[oldest.key] = nil
         }
         store(progress, "progress")
+        if progress[target.key]?.isFinished == true, !isWatched(target.meta, target.videoId) {
+            insertWatched(target.meta, [target.videoId])
+            store(watched, "watched")
+        }
     }
 
     func forget(_ item: WatchProgress) {

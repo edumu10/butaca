@@ -90,10 +90,17 @@ struct DetailView: View {
                           systemImage: library.contains(meta) ? "checkmark" : "plus")
                 }
                 .disabled(library.isFull && !library.contains(meta))
+                if meta.type == "movie" {
+                    let isWatched = library.isWatched(meta, meta.id)
+                    Button { library.setWatched(meta, [meta.id], !isWatched) } label: {
+                        Label(isWatched ? "Vista" : "Marcar como vista", systemImage: isWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
+                }
                 if (meta.description?.count ?? 0) > 350 {
                     Button("Leer todo") { readingAll = true }
                 }
             }
+            .fixedSize()
             .padding(.top, 10)
         }
         .frame(maxWidth: 1050, alignment: .leading)
@@ -108,6 +115,7 @@ struct DetailView: View {
             if meta.seasons.count > 1 {
                 seasonBar(selected)
             }
+            seasonActions(selected)
             Shelf(title: seasonName(selected)) {
                 ForEach(meta.episodes(season: selected).unique(by: \.id)) { episodeCard($0) }
             }
@@ -122,10 +130,18 @@ struct DetailView: View {
                     .frame(width: 400, height: 225)
                     .clipped()
                     .overlay(alignment: .bottom) {
-                        if let p = library.progress["\(meta.type)|\(video.id)"] { ProgressView(value: p.fraction).padding(16) }
+                        if let p = library.progress["\(meta.type)|\(video.id)"], !p.isFinished { ProgressView(value: p.fraction).padding(16) }
                     }
+                    .overlay(alignment: .topTrailing) { if library.isWatched(meta, video.id) { WatchedMark() } }
             }
             .buttonStyle(.card)
+            .contextMenu {
+                let isWatched = library.isWatched(meta, video.id)
+                Button(isWatched ? "Marcar como no visto" : "Marcar como visto") { mark(video.season, [video.id], !isWatched) }
+                if !isWatched {
+                    Button("Marcar como vistos hasta aquí") { mark(video.season, meta.episodes(upTo: video).map(\.id), true) }
+                }
+            }
             .accessibilityLabel(video.label)
             Text(video.label).font(.caption).lineLimit(1)
             if let text = video.overview {
@@ -155,6 +171,25 @@ struct DetailView: View {
         .focusSection()
     }
 
+    /// Al marcar cambia lo siguiente que toca ver, pero la temporada en pantalla se queda.
+    private func mark(_ shown: Int?, _ ids: [String], _ isWatched: Bool) {
+        season = shown ?? season
+        library.setWatched(meta, ids, isWatched)
+    }
+
+    private func seasonActions(_ season: Int) -> some View {
+        let ids = meta.episodes(season: season).filter { $0.isReleased() }.map(\.id)
+        let isWatched = !ids.isEmpty && ids.allSatisfy { library.isWatched(meta, $0) }
+        return HStack(spacing: 30) {
+            Button { mark(season, ids, !isWatched) } label: {
+                Label(isWatched ? "Temporada vista" : "Marcar temporada como vista", systemImage: isWatched ? "checkmark.circle.fill" : "checkmark.circle")
+            }
+            .disabled(ids.isEmpty)
+            Text("Mantén pulsado un episodio para marcar solo ese.").font(.caption).foregroundStyle(.secondary)
+        }
+        .focusSection()
+    }
+
     private func target(_ video: Video) -> PlayTarget {
         PlayTarget(meta: meta.compact, videoId: video.id, title: "\(meta.name) \(video.label)")
     }
@@ -164,14 +199,7 @@ struct DetailView: View {
         isEpisodic ? upNext.map(target) : PlayTarget(meta: meta.compact, videoId: meta.id, title: meta.name)
     }
 
-    /// El episodio a medias, el siguiente al último visto o el primero.
-    private var upNext: Video? {
-        let last = library.progress.values.filter { $0.meta.key == meta.key }.max { $0.updated < $1.updated }
-        if let last, let video = meta.videos.first(where: { $0.id == last.videoId }) {
-            return last.isFinished ? meta.episode(after: video.id) ?? video : video
-        }
-        return meta.seasons.first.flatMap { meta.episodes(season: $0).first }
-    }
+    private var upNext: Video? { library.upNext(meta) }
 
     private var initialSeason: Int { upNext?.season ?? meta.seasons.first ?? 1 }
 
