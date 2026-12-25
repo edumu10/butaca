@@ -109,7 +109,7 @@ struct AddonsView: View {
                 }
                 if let web = server.address {
                     Label {
-                        Text("O desde el navegador de un ordenador o móvil de casa: ") + Text(web).bold()
+                        Text("O desde el navegador de un ordenador o móvil de casa, donde también está la copia de seguridad: ") + Text(web).bold()
                     } icon: {
                         Image(systemName: "laptopcomputer")
                     }

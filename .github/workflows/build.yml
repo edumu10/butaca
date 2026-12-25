@@ -45,6 +45,11 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$UDID" -b
 
+      - name: Pruebas
+        run: |
+          xcodebuild test -project Butaca.xcodeproj -scheme Butaca -destination "id=$UDID" -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E 'error|Test Case.*(failed|passed)|Executed|TEST'
+          test ${PIPESTATUS[0]} = 0
+
       - name: Recorrido
         if: always()
         run: |

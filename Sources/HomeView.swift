@@ -44,10 +44,19 @@ struct HomeView: View {
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var updater: Updater
+    @EnvironmentObject private var newEpisodes: NewEpisodesStore
     @State private var rows: [HomeRow] = []
     @State private var loadedKey: LoadKey?
     @State private var failures = 0
     @State private var attempt = 0
+
+    @Environment(\.scenePhase) private var phase
+
+    private struct EpisodesKey: Hashable {
+        var addons: [Addon]
+        var series: Set<String>
+        var active: Bool
+    }
 
     private struct LoadKey: Hashable {
         var addons: [Addon]
@@ -62,6 +71,8 @@ struct HomeView: View {
                 if let release = updater.available { UpdateButton(release: release) }
                 PlatformShelf()
                 if !library.continueWatching.isEmpty { continueShelf }
+                let new = newEpisodes.pending(library)
+                if !new.isEmpty { NewEpisodesShelf(items: new) }
                 ForEach(rows) { row in
                     Shelf(title: row.title, subtitle: row.ref.addon.manifest.name) {
                         ForEach(row.items.prefix(25), id: \.key) { PosterCard(meta: $0) }
@@ -81,6 +92,9 @@ struct HomeView: View {
         .scrollClipDisabled()
         .overlay { if rows.isEmpty && library.continueWatching.isEmpty { placeholder } }
         .task(id: loadKey) { await load() }
+        .task(id: EpisodesKey(addons: addons.addons, series: Set(library.followedSeries.map(\.key)), active: phase == .active)) {
+            if phase == .active { await newEpisodes.refresh(library, addons: addons.addons) }
+        }
     }
 
     private var continueShelf: some View {

@@ -383,6 +383,58 @@ final class LibraryTests: XCTestCase {
     }
 }
 
+@MainActor
+final class WatchedTests: XCTestCase {
+    private let day = 86_400.0
+    private let now = Date()
+
+    private func series() throws -> Meta {
+        let format = ISO8601DateFormatter()
+        func date(_ days: Double) -> String { format.string(from: now.addingTimeInterval(days * day)) }
+        return try JSONDecoder().decode(Meta.self, from: Data("""
+        {"id":"tt1","type":"series","name":"Serie","videos":[
+          {"id":"tt1:0:1","season":0,"episode":1,"released":"\(date(-2))"},
+          {"id":"tt1:1:1","season":1,"episode":1,"released":"\(date(-400))"},
+          {"id":"tt1:1:2","season":1,"episode":2,"released":"\(date(-393))"},
+          {"id":"tt1:2:1","season":2,"episode":1,"released":"\(date(-8))"},
+          {"id":"tt1:2:2","season":2,"episode":2,"released":"\(date(-1))"},
+          {"id":"tt1:2:3","season":2,"episode":3,"released":"\(date(6))"}]}
+        """.utf8))
+    }
+
+    private func library() throws -> LibraryStore {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-watched"))
+        defaults.removePersistentDomain(forName: "test-watched")
+        return LibraryStore(defaults: defaults)
+    }
+
+    func testUpNextFollowsWhatIsWatched() throws {
+        let meta = try series(), store = try library()
+        XCTAssertEqual(store.upNext(meta)?.id, "tt1:1:1")
+        store.setWatched(meta, meta.episodes(upTo: meta.videos[2]).map(\.id), true)
+        XCTAssertFalse(store.isWatched(meta, "tt1:0:1"), "Los especiales no se marcan solos")
+        XCTAssertEqual(store.upNext(meta)?.id, "tt1:2:1")
+        // Terminar un episodio lo marca; dejarlo a medias lo pone el primero.
+        store.record(PlayTarget(meta: meta, videoId: "tt1:2:1", title: ""), position: 97, duration: 100)
+        XCTAssertTrue(store.isWatched(meta, "tt1:2:1"))
+        XCTAssertEqual(store.upNext(meta)?.id, "tt1:2:2")
+        store.record(PlayTarget(meta: meta, videoId: "tt1:1:2", title: ""), position: 50, duration: 100)
+        XCTAssertEqual(store.upNext(meta)?.id, "tt1:1:2")
+        store.setWatched(meta, ["tt1:1:2", "tt1:2:2"], true)
+        XCTAssertTrue(store.continueWatching.isEmpty)
+        XCTAssertEqual(store.upNext(meta)?.id, "tt1:2:2", "El siguiente no se ha estrenado")
+        store.setWatched(meta, ["tt1:2:1"], false)
+        XCTAssertFalse(store.isWatched(meta, "tt1:2:1"))
+        XCTAssertEqual(store.followedSeries.map(\.key), ["series|tt1"])
+    }
+
+    func testRecentEpisodes() throws {
+        let recent = NewEpisodes.recent(try series().videos, now: now)
+        XCTAssertEqual(recent.map(\.id), ["tt1:2:1", "tt1:2:2"])
+        XCTAssertTrue(NewEpisodes(meta: try series(), episodes: recent).caption.hasPrefix("2 episodios · "))
+    }
+}
+
 /// Responde por un addon que no existe, sin salir a internet.
 private final class FakeAddon: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "addon.test" }
@@ -410,7 +462,8 @@ final class AddonServerTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-server"))
         defaults.removePersistentDomain(forName: "test-server")
         let store = AddonStore(defaults: defaults)
-        let server = AddonServer(store: store, port: .any)
+        let library = LibraryStore(defaults: defaults)
+        let server = AddonServer(store: store, library: library, port: .any)
         server.start()
         defer { server.stop() }
         for _ in 0..<50 where server.port == nil { try await Task.sleep(for: .milliseconds(100)) }
@@ -451,9 +504,50 @@ final class AddonServerTests: XCTestCase {
         XCTAssertEqual(plain.0, 403)
         XCTAssertEqual(store.addons.count, 1)
 
+        // La copia lleva claves: solo sale si se acepta en la tele.
+        func answer(_ accept: Bool) -> Task<Void, Never> {
+            Task { @MainActor in
+                for _ in 0..<100 where server.approval == nil { try? await Task.sleep(for: .milliseconds(50)) }
+                if let approval = server.approval { server.decide(accept, approval.id) }
+            }
+        }
+        let peli = Meta(id: "tt1", type: "movie", name: "Peli")
+        library.toggle(peli)
+        library.setWatched(peli, ["tt1"], true)
+        var waiting = answer(false)
+        let denied = try await send("/api/backup", [:])
+        await waiting.value
+        XCTAssertEqual(denied.0, 403)
+        XCTAssertFalse(String(decoding: denied.1, as: UTF8.self).contains("clave-secreta"))
+        server.isBusy = { true }
+        let busy = try await send("/api/backup", [:])
+        XCTAssertEqual(busy.0, 409)
+        server.isBusy = { false }
+        waiting = answer(true)
+        let copy = try await send("/api/backup", [:])
+        await waiting.value
+        XCTAssertEqual(copy.0, 200)
+
         let removed = try await send("/api/addons/remove", ["id": id])
         XCTAssertEqual(removed.0, 200)
         XCTAssertTrue(store.addons.isEmpty)
+        library.toggle(peli)
+        library.setWatched(peli, ["tt1"], false)
+
+        let wrong = try await send("/api/restore", ["app": "otra"])
+        XCTAssertEqual(wrong.0, 422)
+        XCTAssertNil(server.approval)
+        var restore = URLRequest(url: try XCTUnwrap(URL(string: base + "/api/restore")))
+        restore.httpMethod = "POST"
+        restore.httpBody = copy.1
+        restore.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        waiting = answer(true)
+        let (_, response) = try await URLSession.shared.data(for: restore)
+        await waiting.value
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(store.addons.map(\.base), ["https://addon.test/clave-secreta"])
+        XCTAssertTrue(library.contains(peli))
+        XCTAssertTrue(LibraryStore(defaults: defaults).isWatched(peli, "tt1"))
     }
 
     func testRequestParsing() {
