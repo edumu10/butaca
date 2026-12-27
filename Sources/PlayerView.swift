@@ -153,7 +153,7 @@ struct SourcesView: View {
                     if let reason = source.unsupportedReason {
                         Text(reason).font(.caption)
                     } else if source.needsVLC {
-                        Text(item.info.range == .standard ? "Se abre con VLC" : "Se abre con VLC: el color puede no ser exacto").font(.caption).foregroundStyle(.secondary)
+                        Text(item.info.range == .standard ? "Se abre con VLC" : "Se abre con VLC: los colores pueden verse mal").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 // Dentro de un botón, los textos de varias líneas se centran si no se indica.

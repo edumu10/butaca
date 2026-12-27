@@ -325,6 +325,16 @@ final class LanguageTests: XCTestCase {
             "español 4K grande", "español 4K", "español 720", "latino", "inglés", "subs", "sin idioma", "italiano"])
     }
 
+    func testHDRInVLCGoesAfterNormalColor() throws {
+        func item(_ name: String, _ file: String) throws -> MediaSource {
+            try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["name": name, "url": "https://a.com/\(file)"]))
+        }
+        let sources = try [item("2160p HDR Castellano", "a.mkv"), item("1080p Castellano", "b.mkv"),
+                           item("2160p DV Castellano", "c.mp4"), item("1080p English", "d.mkv")]
+        XCTAssertEqual(RankedSource.sort(sources, title: "").map { $0.source.name }, [
+            "2160p DV Castellano", "1080p Castellano", "2160p HDR Castellano", "1080p English"])
+    }
+
     func testSourceInfo() throws {
         XCTAssertEqual(SourceInfo(try source("The Italian Job 1080p"), title: "The Italian Job").language, .unknown)
         XCTAssertEqual(SourceInfo(try source("Film 1080p ITA")).language, .other)

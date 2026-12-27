@@ -106,7 +106,8 @@ struct RankedSource {
     var info: SourceInfo
 
     /// Castellano, latino, inglés y sin idioma indicado; en cada grupo, de más a menos calidad.
-    /// Lo que no se puede reproducir va al final.
+    /// Lo que no se puede reproducir va al final. En cada idioma, el HDR que abre VLC va detrás: sale con los
+    /// colores mal (el rojo, rosa), porque VLC 3 para tvOS no lo convierte al color normal.
     static func sort(_ sources: [MediaSource], title: String) -> [RankedSource] {
         sources.map { RankedSource(source: $0, info: SourceInfo($0, title: title)) }.enumerated()
             .sorted { a, b in
@@ -127,6 +128,6 @@ struct RankedSource {
 
     private var key: [Double] {
         [source.unsupportedReason == nil ? 0 : 1, Double(info.language.rawValue),
-         -Double(info.quality), -info.gigabytes]
+         source.needsVLC && info.range != .standard ? 1 : 0, -Double(info.quality), -info.gigabytes]
     }
 }

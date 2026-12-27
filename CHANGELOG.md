@@ -6,5 +6,6 @@
   vuelve a fallar, pregunta: reintentar, siguiente fuente o salir. Antes la imagen podía quedarse en negro sin aviso.
 - El aviso muestra el estado del reproductor, la posición y el tiempo sin avanzar.
 - Con VLC, el Apple TV no entra en reposo mientras el reproductor está abierto, tampoco si está cargando o en pausa.
-- Las fuentes indican si son HDR o Dolby Vision, y si con VLC el color puede no ser exacto.
+- Las fuentes indican si son HDR o Dolby Vision. Si además se abren con VLC, van detrás de las demás de su
+  idioma, porque los colores pueden verse mal (el rojo, rosa).
 - Las fuentes se ordenan solo por idioma y calidad.

@@ -28,6 +28,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 
 ## Límites
 
+- El HDR y el Dolby Vision que se abren con VLC (casi siempre MKV) pueden verse con los colores mal.
 - No reproduce torrents ni YouTube.
 - Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
 - La página de addons no pide contraseña: cualquiera en la red de casa puede usarla. No abras
