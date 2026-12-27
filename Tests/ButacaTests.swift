@@ -178,19 +178,12 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(VLCController.wanted(tracks, current: 1).count, 4)
     }
 
-    /// La fuente deja de enviar datos a mitad: se reintenta una vez y luego se pregunta.
-    func testVLCAsksWhenTheSourceStalls() async throws {
-        let (file, _) = try fixture("prueba", "mkv")
-        let server = try StallingServer(data: try Data(contentsOf: file))
-        let port = try await server.start()
-        defer { server.stop() }
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/prueba.mkv"))
-        let source = try JSONDecoder().decode(MediaSource.self, from: Data(#"{"url":"\#(url.absoluteString)"}"#.utf8))
+    /// El vídeo se congela dos veces sin que nadie lo pause: la primera se reabre solo y la segunda pregunta.
+    func testVLCRetriesOnceAndThenAsks() async throws {
+        let (url, source) = try fixture("prueba", "mkv")
         let controller = VLCController(subtitles: ExternalSubtitles())
         controller.watch.limit = 3
-        controller.watch.openingLimit = 15
         controller.open(url, source: source, target: target, start: nil)
-        let first = controller.player
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -198,12 +191,46 @@ final class PlaybackTests: XCTestCase {
             controller.close()
             window.isHidden = true
         }
-        for _ in 0..<400 where controller.presentedViewController == nil { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<400 where controller.position < 1.2 { try await Task.sleep(for: .milliseconds(50)) }
+        // Se para el reproductor por debajo, sin pasar por el mando.
+        let first = controller.player
+        first.pause()
+        for _ in 0..<300 where controller.player === first { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(controller.player === first, "No se ha reintentado")
+        XCTAssertNil(controller.presentedViewController, "La primera vez no se pregunta")
+
+        for _ in 0..<200 where controller.watch.position == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertGreaterThan(controller.position, 0.8, "Debe seguir donde estaba")
+        controller.player.pause()
+        for _ in 0..<300 where controller.presentedViewController == nil { try await Task.sleep(for: .milliseconds(50)) }
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         XCTAssertEqual(alert.title, "La fuente ha dejado de responder")
         XCTAssertEqual(alert.actions.map(\.title), ["Reintentar", "Salir"])
-        XCTAssertFalse(controller.player === first, "No se ha reintentado")
-        XCTAssertGreaterThan(controller.position, 0.3)
+    }
+
+    /// La fuente deja de enviar datos antes de que VLC pueda empezar.
+    func testVLCAsksWhenTheSourceNeverStarts() async throws {
+        let (file, _) = try fixture("prueba", "mkv")
+        let server = try StallingServer(data: try Data(contentsOf: file))
+        let port = try await server.start()
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/prueba.mkv"))
+        let source = try JSONDecoder().decode(MediaSource.self, from: Data(#"{"url":"\#(url.absoluteString)"}"#.utf8))
+        let controller = VLCController(subtitles: ExternalSubtitles())
+        controller.hasNext = true
+        controller.watch.openingLimit = 6
+        controller.open(url, source: source, target: target, start: nil)
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.close()
+            window.isHidden = true
+        }
+        for _ in 0..<300 where controller.presentedViewController == nil { try await Task.sleep(for: .milliseconds(100)) }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, "VLC no puede abrir esta fuente")
+        XCTAssertEqual(alert.actions.map(\.title), ["Reintentar", "Siguiente fuente", "Salir"])
     }
 
     func testStallWatch() {
