@@ -52,7 +52,17 @@ jobs:
           set -o pipefail
           xcodebuild test -project Butaca.xcodeproj -scheme Butaca \
             -destination "id=$UDID" -derivedDataPath build/sim \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO | tee build-pruebas.log
+
+      # Los avisos se pueden leer sin iniciar sesión; el registro completo, no.
+      - name: Resumen de errores
+        if: failure()
+        run: |
+          test -f build-pruebas.log || exit 0
+          TEXT=$(grep -E "error:|Test Case .* failed|Fatal error|crashed|Restarting after" build-pruebas.log |
+            sed "s|$GITHUB_WORKSPACE/||g" | sort -u | head -40 | cut -c1-400 |
+            awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')
+          echo "::error title=Pruebas::${TEXT:-Sin errores reconocibles; mira el registro.}"
 
       - name: Captura de la portada
         run: |
