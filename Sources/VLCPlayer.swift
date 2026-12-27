@@ -7,6 +7,8 @@ struct VLCScreen: View {
     var target: PlayTarget
     var start: Double?
     var ended: () -> Void
+    /// Pasa a otra fuente, o nil si no hay más.
+    var next: (() -> Void)?
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addons: AddonStore
     @StateObject private var subtitles = ExternalSubtitles()
@@ -15,12 +17,13 @@ struct VLCScreen: View {
 
     var body: some View {
         VLCContainer(
-            source: source, target: target, start: start, subtitles: subtitles,
+            source: source, target: target, start: start, subtitles: subtitles, hasNext: next != nil,
             save: { library.record(target, position: $0, duration: $1) },
             finish: { result in
                 switch result {
                 case .ended: ended()
                 case .closed: dismiss()
+                case .next: next?()
                 case .failed(let message): error = message
                 }
             }
@@ -40,6 +43,7 @@ private struct VLCContainer: UIViewControllerRepresentable {
     var target: PlayTarget
     var start: Double?
     var subtitles: ExternalSubtitles
+    var hasNext: Bool
     var save: (Double, Double) -> Void
     var finish: (VLCController.Result) -> Void
 
@@ -47,6 +51,7 @@ private struct VLCContainer: UIViewControllerRepresentable {
         let controller = VLCController(subtitles: subtitles)
         controller.save = save
         controller.finish = finish
+        controller.hasNext = hasNext
         if let url = source.url.flatMap({ URL(string: $0) }) {
             controller.open(url, source: source, target: target, start: start)
         } else {
@@ -69,10 +74,12 @@ private final class FocusView: UIView {
 /// Deslizar el dedo, o mantener izquierda o derecha, mueve la barra a cualquier punto. El vídeo no salta
 /// hasta que se pulsa, así que rozar el mando no hace nada; Menu lo cancela.
 final class VLCController: UIViewController {
-    enum Result: Equatable { case ended, closed, failed(String) }
+    enum Result: Equatable { case ended, closed, next, failed(String) }
 
     var save: ((Double, Double) -> Void)?
     var finish: ((Result) -> Void)?
+    var hasNext = false
+    var watch = StallWatch()
 
     private let subtitles: ExternalSubtitles
     private var isDubbed = false
@@ -82,7 +89,8 @@ final class VLCController: UIViewController {
     private var lastTick = Date()
     private var subtitleTimer: Timer?
 
-    let player = VLCMediaPlayer()
+    /// Se cambia por uno nuevo al reintentar: uno congelado puede no volver a arrancar.
+    private(set) var player = VLCMediaPlayer()
     private(set) var position = 0.0
     private(set) var duration = 0.0
     /// Punto señalado en la barra, o nil si no se está buscando.
@@ -92,8 +100,21 @@ final class VLCController: UIViewController {
     private var lastSave = 0.0
     private var closed = false
     private var reported = false
+    private var request: (url: URL, source: MediaSource)?
+    private var begun = false
+    private var discarded = false
+    private var userPaused = false
+    /// Se está preguntando qué hacer tras un corte.
+    private var asking = false
+    /// El reproductor actual ha dado señales de tiempo.
+    private var gotTime = false
+    /// Alguno de los reproductores de esta fuente las ha dado.
+    private var everPlayed = false
+    /// Pistas en uso, para ponerlas igual al reintentar.
+    private var tracksInUse: (audio: Int32, subtitle: Int32)?
+    private var watchTimer: Timer?
 
-    private let video = UIView()
+    private var video = UIView()
     private let overlay = UIStackView()
     private let titleLabel = UILabel()
     private let timeLabel = UILabel()
@@ -113,6 +134,12 @@ final class VLCController: UIViewController {
         titleLabel.text = target.title
         isDubbed = Spanish.isDubbed(source, title: target.meta.allNames)
         isLive = target.isLive
+        request = (url, source)
+        position = start ?? 0
+        prepare(url, source, start: start)
+    }
+
+    private func prepare(_ url: URL, _ source: MediaSource, start: Double?) {
         let headers = source.behaviorHints?.proxyHeaders?.request ?? [:]
         let media = VLCMedia(url: url)
         media.addOption(":audio-language=spa,es,eng,en")
@@ -134,10 +161,7 @@ final class VLCController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        video.frame = view.bounds
-        video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        video.isUserInteractionEnabled = false
-        view.addSubview(video)
+        place(video, above: nil)
         subtitles.view.fill(view)
 
         titleLabel.font = .preferredFont(forTextStyle: .headline)
@@ -175,14 +199,26 @@ final class VLCController: UIViewController {
         refresh()
     }
 
+    private func place(_ video: UIView, above old: UIView?) {
+        video.frame = view.bounds
+        video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        video.isUserInteractionEnabled = false
+        if let old, old.superview === view { view.insertSubview(video, aboveSubview: old) } else { view.insertSubview(video, at: 0) }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // También se llama al cerrar el menú de pistas: ahí no hay que reiniciar nada.
-        guard player.drawable == nil, player.media != nil, !closed else { return }
+        guard !begun, player.media != nil, !closed else { return }
+        begun = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         player.drawable = video
         player.play()
+        watch.opened()
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkProgress() }
+        }
         subtitleTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -201,10 +237,16 @@ final class VLCController: UIViewController {
         hideTask?.cancel()
         holdTask?.cancel()
         subtitleTimer?.invalidate()
+        watchTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
         UIApplication.shared.isIdleTimerDisabled = false
+        discard()
+    }
+
+    private func discard() {
         player.delegate = nil
-        guard player.drawable != nil else { return }
+        guard !discarded, player.drawable != nil else { return }
+        discarded = true
         // Parar es asíncrono, y VLCKit exige que el reproductor y su vista sigan vivos hasta entonces.
         let player = player, video = video
         player.stop()
@@ -219,7 +261,9 @@ final class VLCController: UIViewController {
 
     @objc private func enteredBackground() {
         persist()
-        if player.isPlaying { player.pause() }
+        guard !userPaused, !asking else { return }
+        userPaused = true
+        player.pause()
     }
 
     // MARK: Mando
@@ -308,6 +352,7 @@ final class VLCController: UIViewController {
         preview = nil
         holdTask?.cancel()
         seek(to: target)
+        userPaused = false
         if !player.isPlaying { player.play() }
         showOverlay()
     }
@@ -324,7 +369,9 @@ final class VLCController: UIViewController {
     private func clamp(_ time: Double) -> Double { min(max(0, time), max(0, duration - min(5, duration * 0.1))) }
 
     private func togglePause() {
-        if player.isPlaying { player.pause() } else { player.play() }
+        userPaused.toggle()
+        if userPaused { player.pause() } else { player.play() }
+        watch.rest()
         showOverlay()
     }
 
@@ -367,6 +414,11 @@ final class VLCController: UIViewController {
         let audio = audioTracks.filter { $0.index >= 0 }
         guard !languagesChosen, !audio.isEmpty else { return }
         languagesChosen = true
+        if let tracksInUse {
+            player.currentAudioTrackIndex = tracksInUse.audio
+            player.currentVideoSubTitleIndex = tracksInUse.subtitle
+            return
+        }
         let playing = player.currentAudioTrackIndex
         var current = audio.first { $0.index == playing }
         if let best = Self.best(audio), Language.rank(best.name) > Language.rank(current?.name) {
@@ -518,37 +570,108 @@ final class VLCController: UIViewController {
     }
 
     private func timeChanged() {
-        guard !closed, !reported else { return }
-        position = Double(player.time.intValue) / 1000
-        duration = Double(player.media?.length.intValue ?? 0) / 1000
+        guard !closed, !reported, !asking else { return }
+        let time = Double(player.time.intValue) / 1000
+        // Al reabrir a mitad, VLC puede avisar primero del segundo cero.
+        if !gotTime, everPlayed, time < 1, position > 10 { return }
+        gotTime = true
+        everPlayed = true
+        position = time
+        watch.moved(to: time)
+        let length = Double(player.media?.length.intValue ?? 0) / 1000
+        if length > 0 { duration = length }
         lastTick = Date()
         spinner.stopAnimating()
         refresh()
         chooseLanguages()
+        if languagesChosen { tracksInUse = (player.currentAudioTrackIndex, player.currentVideoSubTitleIndex) }
         if abs(position - lastSave) >= 15 { persist() }
     }
 
     private func stateChanged(_ state: VLCMediaPlayerState) {
-        guard !closed else { return }
+        guard !closed, !reported, !asking else { return }
         switch state {
         case .playing:
             spinner.stopAnimating()
-            UIApplication.shared.isIdleTimerDisabled = true
             showOverlay()
         case .paused:
-            UIApplication.shared.isIdleTimerDisabled = false
             showOverlay()
         case .error:
-            report(.failed("VLC no puede abrir esta fuente. Prueba con otra."))
-        case .ended:
-            // VLC también dice "ended" si se corta la conexión a mitad.
-            if duration > 0, position < duration * 0.92, duration - position > 5 {
-                report(.failed("La fuente ha dejado de responder. Prueba con otra."))
-            } else {
-                report(.ended)
-            }
+            interrupted()
+        case .ended, .stopped:
+            // Un reproductor recién creado también está en `stopped`.
+            if state == .stopped, !gotTime { return }
+            // VLC también termina así si se corta la conexión a mitad.
+            let cut = duration > 0 && position < duration * 0.92 && duration - position > 5
+            if cut || isLive || !everPlayed { interrupted() } else { report(.ended) }
         default:
             break
+        }
+    }
+}
+
+// MARK: - Cortes
+
+extension VLCController {
+    /// Una vez por segundo. VLC puede congelarse sin avisar de ningún error.
+    private func checkProgress() {
+        guard !closed, !reported else { return }
+        // Al cambiar de vídeo, el anterior puede volver a permitir el reposo cuando este ya está abierto.
+        UIApplication.shared.isIdleTimerDisabled = true
+        guard !asking else { return }
+        if userPaused { return watch.rest() }
+        if watch.silence() > 3 { spinner.startAnimating() }
+        if watch.isStalled() { interrupted() }
+    }
+
+    /// Reintenta una vez en el mismo punto y, si vuelve a fallar, pregunta.
+    private func interrupted() {
+        let cut = PlaybackCut(player: "VLC", state: VLCMediaPlayerStateToString(player.state), position: position,
+                              duration: duration, silence: watch.silence())
+        persist()
+        let retry = everPlayed && watch.useRetry()
+        cut.log(retrying: retry)
+        if retry { reopen() } else { ask(cut) }
+    }
+
+    private func reopen() {
+        guard let request, !closed, !reported else { return }
+        cancelScrub()
+        discard()
+        let old = video
+        video = UIView()
+        player = VLCMediaPlayer()
+        discarded = false
+        languagesChosen = false
+        gotTime = false
+        userPaused = false
+        asking = false
+        prepare(request.url, request.source, start: isLive || position < 1 ? nil : position)
+        place(video, above: old)
+        player.drawable = video
+        player.play()
+        watch.opened(again: everPlayed)
+        spinner.startAnimating()
+        showOverlay()
+    }
+
+    private func ask(_ cut: PlaybackCut) {
+        asking = true
+        cancelScrub()
+        discard()
+        spinner.stopAnimating()
+        let title = everPlayed ? "La fuente ha dejado de responder" : "VLC no puede abrir esta fuente"
+        let alert = UIAlertController(title: title, message: cut.description, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Reintentar", style: .default) { [weak self] _ in self?.reopen() })
+        if hasNext {
+            alert.addAction(UIAlertAction(title: "Siguiente fuente", style: .default) { [weak self] _ in self?.report(.next) })
+        }
+        alert.addAction(UIAlertAction(title: "Salir", style: .cancel) { [weak self] _ in self?.report(.closed) })
+        // Puede estar abierto el menú de audio y subtítulos.
+        if presentedViewController != nil {
+            dismiss(animated: false) { [weak self] in self?.present(alert, animated: true) }
+        } else {
+            present(alert, animated: true)
         }
     }
 }

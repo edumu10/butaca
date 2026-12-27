@@ -1,3 +1,4 @@
+import Network
 import XCTest
 @testable import Butaca
 
@@ -177,6 +178,62 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(VLCController.wanted(tracks, current: 1).count, 4)
     }
 
+    /// La fuente deja de enviar datos a mitad: se reintenta una vez y luego se pregunta.
+    func testVLCAsksWhenTheSourceStalls() async throws {
+        let (file, _) = try fixture("prueba", "mkv")
+        let server = try StallingServer(data: try Data(contentsOf: file))
+        let port = try await server.start()
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/prueba.mkv"))
+        let source = try JSONDecoder().decode(MediaSource.self, from: Data(#"{"url":"\#(url.absoluteString)"}"#.utf8))
+        let controller = VLCController(subtitles: ExternalSubtitles())
+        controller.watch.limit = 3
+        controller.watch.openingLimit = 15
+        controller.open(url, source: source, target: target, start: nil)
+        let first = controller.player
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.close()
+            window.isHidden = true
+        }
+        for _ in 0..<400 where controller.presentedViewController == nil { try await Task.sleep(for: .milliseconds(100)) }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, "La fuente ha dejado de responder")
+        XCTAssertEqual(alert.actions.map(\.title), ["Reintentar", "Salir"])
+        XCTAssertFalse(controller.player === first, "No se ha reintentado")
+        XCTAssertGreaterThan(controller.position, 0.3)
+    }
+
+    func testStallWatch() {
+        let t = Date()
+        var watch = StallWatch()
+        watch.opened(now: t)
+        XCTAssertFalse(watch.isStalled(now: t + 50))
+        XCTAssertTrue(watch.isStalled(now: t + 61))
+        watch.moved(to: 1, now: t + 10)
+        watch.moved(to: 1.01, now: t + 30)
+        XCTAssertTrue(watch.isStalled(now: t + 36), "Repetir la misma posición no es avanzar")
+        watch.rest(now: t + 600)
+        XCTAssertFalse(watch.isStalled(now: t + 610), "En pausa no cuenta")
+
+        XCTAssertTrue(watch.useRetry())
+        XCTAssertFalse(watch.useRetry())
+        watch.opened(again: true, now: t + 1000)
+        XCTAssertTrue(watch.isStalled(now: t + 1026))
+        for i in 0..<130 { watch.moved(to: Double(i), now: t + 1000 + Double(i)) }
+        XCTAssertTrue(watch.useRetry(), "Tras dos minutos bien, otro corte se reintenta")
+    }
+
+    func testOtherSources() throws {
+        let sources = try ["a", "b", "c"].map {
+            try JSONDecoder().decode(MediaSource.self, from: Data(#"{"name":"\#($0)","url":"https://a.com/\#($0)"}"#.utf8))
+        }
+        XCTAssertEqual(sources[1].others(in: sources).map(\.name), ["c", "a"])
+        XCTAssertTrue(sources[0].others(in: [sources[0]]).isEmpty)
+    }
+
     func testVLCResumes() async throws {
         let played = try await play("prueba", start: 2)
         XCTAssertEqual(played.result, .ended)
@@ -198,6 +255,42 @@ final class PlaybackTests: XCTestCase {
         let option = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: group))
         XCTAssertGreaterThan(Spanish.rank(option.extendedLanguageTag), 0)
         XCTAssertFalse(subtitles.wantsSpanish)
+    }
+}
+
+/// Anuncia el archivo entero, envía tres cuartas partes y deja la conexión abierta sin mandar nada más.
+private final class StallingServer {
+    private let listener: NWListener
+    private let data: Data
+    private var connections: [NWConnection] = []
+    private let queue = DispatchQueue(label: "stalling-server")
+
+    init(data: Data) throws {
+        self.data = data
+        listener = try NWListener(using: .tcp, on: .any)
+    }
+
+    func start() async throws -> UInt16 {
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            self.connections.append(connection)
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { _, _, _, _ in
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nContent-Length: \(self.data.count)\r\n\r\n"
+                connection.send(content: Data(head.utf8) + self.data.prefix(self.data.count * 3 / 4), completion: .idempotent)
+            }
+        }
+        listener.start(queue: queue)
+        for _ in 0..<50 {
+            if let port = listener.port?.rawValue, port != 0 { return port }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func stop() {
+        listener.cancel()
+        queue.sync { connections.forEach { $0.cancel() } }
     }
 }
 
@@ -238,6 +331,8 @@ final class LanguageTests: XCTestCase {
         XCTAssertEqual(SourceInfo(try source("Film MULTI 1080p FRENCH")).language, .unknown)
         XCTAssertEqual(SourceInfo(try source("Movie HDCAM 1080p")).quality, -1)
         XCTAssertEqual(SourceInfo(try source("Peli 2160p Castellano 700 MB")).summary, "Español · 4K · 0,7 GB")
+        XCTAssertEqual(SourceInfo(try source("Movie 2160p DV HDR10")).range, .dolbyVision)
+        XCTAssertEqual(SourceInfo(try source("Movie 2160p HDR10+")).summary, "4K · HDR")
     }
 
     func testParsesSubtitles() {

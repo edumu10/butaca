@@ -80,8 +80,14 @@ struct SourcesView: View {
         guard let best = RankedSource.best(in: lists) else { return }
         tab = best.addon.id
         tabChosen = true
-        playing = Playback(addon: best.addon, source: best.source, target: target, start: library.resumePosition(target))
+        play(best.source, best.addon)
         direct = false
+    }
+
+    private func play(_ source: MediaSource, _ addon: Addon) {
+        var others: [MediaSource] = []
+        if case .sources(let list) = answers[addon.id] { others = source.others(in: visible(list).map(\.source)) }
+        playing = Playback(addon: addon, source: source, target: target, start: library.resumePosition(target), others: others)
     }
 
     private var tabBar: some View {
@@ -134,7 +140,7 @@ struct SourcesView: View {
     private func row(_ item: RankedSource, _ addon: Addon) -> some View {
         let source = item.source
         return Button {
-            playing = Playback(addon: addon, source: source, target: target, start: library.resumePosition(target))
+            play(source, addon)
         } label: {
             HStack(spacing: 30) {
                 Image(systemName: source.unsupportedReason == nil ? "play.circle" : "nosign")
@@ -147,7 +153,7 @@ struct SourcesView: View {
                     if let reason = source.unsupportedReason {
                         Text(reason).font(.caption)
                     } else if source.needsVLC {
-                        Text("Se abre con VLC").font(.caption).foregroundStyle(.secondary)
+                        Text(item.info.range == .standard ? "Se abre con VLC" : "Se abre con VLC: el color puede no ser exacto").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 // Dentro de un botón, los textos de varias líneas se centran si no se indica.
@@ -225,10 +231,10 @@ struct PlayerScreen: View {
     var body: some View {
         Group {
             if counting, let next {
-                NextEpisodeView(finished: playback, next: next) { source in
+                NextEpisodeView(finished: playback, next: next) { source, others in
                     moved(next)
                     playback = Playback(addon: playback.addon, source: source, target: next,
-                                        start: library.resumePosition(next))
+                                        start: library.resumePosition(next), others: others)
                     self.next = nil
                     counting = false
                 } chooseSource: {
@@ -240,10 +246,11 @@ struct PlayerScreen: View {
             } else if useVLC || playback.source.needsVLC {
                 // Si Apple falló a mitad, se sigue desde lo último guardado.
                 VLCScreen(source: playback.source, target: playback.target,
-                          start: library.resumePosition(playback.target) ?? playback.start, ended: { ended() })
+                          start: library.resumePosition(playback.target) ?? playback.start, ended: { ended() }, next: nextSource)
                     .id(playback.id)
             } else {
-                AppleScreen(source: playback.source, target: playback.target, start: playback.start, ended: { ended() }) { useVLC = true }
+                AppleScreen(source: playback.source, target: playback.target, start: playback.start, ended: { ended() },
+                            next: nextSource) { useVLC = true }
                     .id(playback.id)
             }
         }
@@ -252,6 +259,17 @@ struct PlayerScreen: View {
         .task(id: playback.id) {
             let found = await NextEpisode.target(after: playback.target, addons: addons.addons)
             if !Task.isCancelled { next = found }
+        }
+    }
+
+    /// Abre la siguiente fuente en el mismo punto, o nil si no quedan.
+    private var nextSource: (() -> Void)? {
+        guard let source = playback.others.first else { return nil }
+        return {
+            useVLC = false
+            playback = Playback(addon: playback.addon, source: source, target: playback.target,
+                                start: library.resumePosition(playback.target) ?? playback.start,
+                                others: Array(playback.others.dropFirst()))
         }
     }
 
@@ -265,6 +283,7 @@ private struct AppleScreen: View {
     var target: PlayTarget
     var start: Double?
     var ended: () -> Void
+    var next: (() -> Void)?
     var tryVLC: () -> Void
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addons: AddonStore
@@ -285,6 +304,13 @@ private struct AppleScreen: View {
             .onDisappear { model.close() }
             .onChange(of: model.ended) { _, done in if done { ended() } }
             .alert("No se puede reproducir", isPresented: Binding(get: { model.error != nil && !switching }, set: { if !$0 { alertClosed() } })) {
+                Button("Reintentar") { model.retry() }
+                if let next {
+                    Button("Siguiente fuente") {
+                        switching = true
+                        next()
+                    }
+                }
                 Button("Probar con VLC") {
                     switching = true
                     tryVLC()
@@ -298,7 +324,7 @@ private struct AppleScreen: View {
     /// Con el botón Menu el aviso se cierra sin pulsar nada. Se espera un instante porque
     /// SwiftUI puede avisar del cierre antes de ejecutar la acción del botón.
     private func alertClosed() {
-        DispatchQueue.main.async { if !switching { dismiss() } }
+        DispatchQueue.main.async { if !switching && model.error != nil { dismiss() } }
     }
 }
 
@@ -350,6 +376,12 @@ final class PlayerModel: ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
     private var started = false
+    /// Ya se ha puesto en marcha; antes de eso, AVPlayer figura como pausado.
+    private var begun = false
+    private var lastPosition: Double?
+    private var request: (source: MediaSource, target: PlayTarget, subtitles: ExternalSubtitles)?
+    private var watch = StallWatch()
+    private var watchTimer: Timer?
     private var save: ((Double, Double) -> Void)?
 
     func open(_ source: MediaSource, target: PlayTarget, start: Double?, subtitles: ExternalSubtitles,
@@ -360,6 +392,8 @@ final class PlayerModel: ObservableObject {
             return
         }
         self.save = save
+        request = (source, target, subtitles)
+        lastPosition = start
         self.subtitles = subtitles
         try? AVAudioSession.sharedInstance().setActive(true)
 
@@ -374,7 +408,11 @@ final class PlayerModel: ObservableObject {
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             let status = item.status
             let message = item.error?.localizedDescription
-            Task { @MainActor in self?.statusChanged(status, message: message, start: start, source: source, target: target) }
+            Task { @MainActor in
+                // Tras reintentar puede llegar un aviso del vídeo anterior.
+                guard self?.player.currentItem === item else { return }
+                self?.statusChanged(status, message: message, start: start, source: source, target: target)
+            }
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
@@ -390,8 +428,8 @@ final class PlayerModel: ObservableObject {
             let cause = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             let message = cause?.localizedDescription
             Task { @MainActor in
-                self?.persist()
-                self?.error = message ?? "La fuente ha dejado de responder. Prueba con otra."
+                guard self?.player.currentItem === item else { return }
+                self?.interrupted(message)
             }
         })
         // Si se eligen los subtítulos del propio vídeo, se quitan los del addon.
@@ -407,11 +445,61 @@ final class PlayerModel: ObservableObject {
             MainActor.assumeIsolated { subtitles.update(time: time.seconds) }
         })
         player.replaceCurrentItem(with: item)
+        watch.opened()
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkProgress() }
+        }
+    }
+
+    // MARK: Cortes
+
+    private func checkProgress() {
+        guard error == nil, !ended, player.currentItem != nil else { return }
+        if begun {
+            if player.timeControlStatus == .paused { return watch.rest() }
+            let time = player.currentTime().seconds
+            if time.isFinite {
+                watch.moved(to: time)
+                lastPosition = time
+            }
+        }
+        if watch.isStalled() { interrupted(nil) }
+    }
+
+    /// Reintenta una vez en el mismo punto y, si vuelve a fallar, avisa.
+    private func interrupted(_ message: String?) {
+        guard error == nil, !ended, let item = player.currentItem else { return }
+        let state = switch player.timeControlStatus {
+        case .paused: "en pausa"
+        case .playing: "reproduciendo"
+        default: "esperando datos"
+        }
+        let cut = PlaybackCut(player: "Apple", state: state, position: lastPosition ?? 0,
+                              duration: item.duration.seconds, silence: watch.silence())
+        let again = begun && watch.useRetry()
+        cut.log(retrying: again)
+        if again { return retry() }
+        persist()
+        player.pause()
+        error = "\(message ?? "La fuente ha dejado de responder.")\n\(cut)"
+    }
+
+    /// Abre la misma fuente donde se quedó.
+    func retry() {
+        guard let request, let save else { return }
+        let position = request.target.isLive ? nil : lastPosition
+        close()
+        started = false
+        begun = false
+        error = nil
+        open(request.source, target: request.target, start: position, subtitles: request.subtitles, save: save)
     }
 
     func close() {
         persist()
         player.pause()
+        watchTimer?.invalidate()
+        watchTimer = nil
         timers.forEach(player.removeTimeObserver)
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         timers = []
@@ -431,10 +519,13 @@ final class PlayerModel: ObservableObject {
             Task {
                 await chooseLanguages(source: source, target: target)
                 if let start { await player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) }
-                if player.currentItem === item { player.play() }
+                if player.currentItem === item {
+                    player.play()
+                    begun = true
+                }
             }
         case .failed:
-            error = message ?? "Formato no compatible o fuente caída. Prueba con otra."
+            interrupted(message ?? "Formato no compatible o fuente caída.")
         default:
             break
         }

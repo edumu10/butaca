@@ -21,6 +21,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Fuentes en una pestaña por addon: primero español, luego inglés y mejor calidad; oculta otros idiomas
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay
 - Siguiente episodio automático, con cuenta atrás
+- Si el vídeo se queda parado, lo reintenta una vez en el mismo punto y luego deja elegir otra fuente
 - Reproductor nativo de Apple para HLS, MP4 y MOV
 - Con VLC, desliza o mantén izquierda o derecha para ir a cualquier punto, y pulsa para confirmar
 - VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple

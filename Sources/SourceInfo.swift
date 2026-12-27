@@ -4,7 +4,11 @@ import Foundation
 struct SourceInfo {
     enum Language: Int { case castilian, latin, english, unknown, other }
 
+    /// Color del vídeo. Dolby Vision puede verse mal donde no se admite.
+    enum Range { case standard, hdr, dolbyVision }
+
     var language = Language.unknown
+    var range = Range.standard
     /// Líneas verticales; 0 si no se sabe y -1 si está grabada en un cine.
     var quality = 0
     var gigabytes = 0.0
@@ -22,6 +26,11 @@ struct SourceInfo {
         }
         let words = Self.words(text)
         quality = Self.quality(words)
+        if !words.isDisjoint(with: ["dv", "dovi"]) || words.isSuperset(of: ["dolby", "vision"]) {
+            range = .dolbyVision
+        } else if !words.isDisjoint(with: ["hdr", "hdr10", "hdr10plus"]) {
+            range = .hdr
+        }
         language = Self.language(words.subtracting(Self.words(title.lowercased())), flags: Self.flags(text))
     }
 
@@ -40,6 +49,11 @@ struct SourceInfo {
         case 1...: parts.append("\(quality)p")
         case ..<0: parts.append("Grabada en cine")
         default: break
+        }
+        switch range {
+        case .standard: break
+        case .hdr: parts.append("HDR")
+        case .dolbyVision: parts.append("Dolby Vision")
         }
         if gigabytes > 0 { parts.append("\(gigabytes.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "es")))) GB") }
         return parts.joined(separator: " · ")

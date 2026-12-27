@@ -7,6 +7,8 @@ struct Playback: Identifiable {
     var source: MediaSource
     var target: PlayTarget
     var start: Double?
+    /// Otras fuentes del mismo addon, por si esta falla.
+    var others: [MediaSource] = []
 }
 
 extension Meta {
@@ -55,13 +57,14 @@ enum NextEpisode {
 struct NextEpisodeView: View {
     var finished: Playback
     var next: PlayTarget
-    var play: (MediaSource) -> Void
+    var play: (MediaSource, _ others: [MediaSource]) -> Void
     var chooseSource: () -> Void
     var cancel: () -> Void
 
     private enum Search { case searching, found(MediaSource), missing }
     @State private var seconds = 10
     @State private var search = Search.searching
+    @State private var sources: [MediaSource] = []
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -78,7 +81,7 @@ struct NextEpisodeView: View {
             }
             HStack(spacing: 40) {
                 switch search {
-                case .found(let source): Button("Ver ahora") { play(source) }.focused($focused)
+                case .found(let source): Button("Ver ahora") { play(source, source.others(in: sources)) }.focused($focused)
                 default: Button("Elegir fuente", action: chooseSource).focused($focused)
                 }
                 Button("Cancelar", action: cancel)
@@ -92,6 +95,7 @@ struct NextEpisodeView: View {
             let streams = try? await AddonClient.streams(finished.addon, type: next.meta.type, id: next.videoId)
             guard !Task.isCancelled else { return }
             let ranked = RankedSource.sort(streams ?? [], title: next.meta.allNames).map(\.source)
+            sources = ranked
             search = finished.source.equivalent(in: ranked).map(Search.found) ?? .missing
             if seconds == 0 { playIfFound() }
         }
@@ -106,6 +110,6 @@ struct NextEpisodeView: View {
     }
 
     private func playIfFound() {
-        if case .found(let source) = search { play(source) }
+        if case .found(let source) = search { play(source, source.others(in: sources)) }
     }
 }
