@@ -23,7 +23,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.quiet { padding: 9px 16px; background: none; color: var(--text); border: 1px solid var(--line); }
 button.quiet:hover { border-color: var(--red); }
 :focus-visible { outline: 3px solid #ffb3a8; outline-offset: 2px; }
-#file { display: none; }
+#file, [hidden] { display: none !important; }
 .row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
 #status { min-height: 26px; margin-top: 12px; }
 #status.bad { color: #ff9b9b; }
@@ -37,6 +37,13 @@ li p { font-size: 15px; }
 <main>
 <h1>Butaca</h1>
 <p>Los cambios se aplican al momento en tu Apple TV. Mantén la app abierta.</p>
+<form id="login" hidden>
+<label for="code">Código que aparece en el Apple TV, en la pestaña Addons</label>
+<input id="code" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="123 456" required>
+<button id="enter">Entrar</button>
+</form>
+<p id="denied" role="status"></p>
+<div id="app" hidden>
 <form id="form">
 <label for="url">Dirección del addon</label>
 <input id="url" placeholder="https://…/manifest.json" autocomplete="off" autocapitalize="off" spellcheck="false" required>
@@ -53,17 +60,29 @@ li p { font-size: 15px; }
 <input id="file" type="file" accept=".json,application/json" aria-label="Archivo de la copia">
 </div>
 <p id="backup" role="status"></p>
+</div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 function say(text, bad) { $("status").textContent = text; $("status").className = bad ? "bad" : ""; }
 function note(text, bad) { $("backup").textContent = text; $("backup").style.color = bad ? "#ff9b9b" : ""; }
+let token = sessionStorage.getItem("token") || "";
+function show(inside, text) {
+  $("login").hidden = inside;
+  $("app").hidden = !inside;
+  $("denied").textContent = text || "";
+  if (!inside) $("code").focus();
+}
 async function send(path, body) {
   let response;
+  const headers = { "X-Butaca-Token": token };
+  if (body) headers["Content-Type"] = "application/json";
   try {
-    response = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+    response = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   } catch { throw new Error("El Apple TV no responde. Comprueba que Butaca está abierta."); }
   const data = await response.json();
+  // El código cambia al volver a abrir la app.
+  if (response.status === 401) { token = ""; sessionStorage.removeItem("token"); show(false, data.error); }
   if (!response.ok) throw new Error(data.error);
   return data;
 }
@@ -123,7 +142,20 @@ $("file").onchange = async () => {
   try { data = JSON.parse(await file.text()); } catch { return note("Ese archivo no es una copia de Butaca.", true); }
   backup(async () => { await call("/api/restore", data); return "Copia restaurada."; });
 };
-call("/api/addons").catch(error => say(error.message, true));
+$("login").onsubmit = async event => {
+  event.preventDefault();
+  $("enter").disabled = true;
+  try {
+    token = (await send("/api/login", { code: $("code").value })).token;
+    sessionStorage.setItem("token", token);
+    $("code").value = "";
+    await start();
+  } catch (error) { $("denied").textContent = error.message; }
+  $("enter").disabled = false;
+};
+async function start() { await call("/api/addons"); show(true); }
+if (token) start().catch(error => { if (token) { show(true); say(error.message, true); } });
+else show(false);
 </script>
 </body>
 </html>

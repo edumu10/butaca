@@ -26,6 +26,7 @@ final class AddonServer: ObservableObject {
         }
     }
 
+    @Published private(set) var access = PageAccess()
     @Published private(set) var approval: Approval?
     private var answer: CheckedContinuation<Bool, Never>?
     var isBusy: () -> Bool = { false }
@@ -138,6 +139,23 @@ final class AddonServer: ObservableObject {
         switch (request.method, request.path) {
         case ("GET", "/"):
             return HTTPResponse(status: 200, type: "text/html; charset=utf-8", body: Data(AddonPage.html.utf8))
+        case ("POST", "/api/login"):
+            switch access.enter(request.json?["code"] ?? "") {
+            case .token(let token): return .json(200, ["token": token])
+            case .wrong: return .error(403, "El código no es correcto. Míralo en la pestaña Addons del Apple TV.")
+            case .blocked: return .error(429, "Demasiados intentos. Espera un minuto y usa el código nuevo del Apple TV.")
+            }
+        default:
+            // Todo lo demás exige haber escrito el código.
+            guard access.allows(request.headers["x-butaca-token"]) else {
+                return .error(401, "Escribe el código que aparece en el Apple TV.")
+            }
+            return await respondToMember(request)
+        }
+    }
+
+    private func respondToMember(_ request: HTTPRequest) async -> HTTPResponse {
+        switch (request.method, request.path) {
         case ("GET", "/api/addons"):
             return list()
         case ("POST", "/api/addons"):

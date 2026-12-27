@@ -20,6 +20,8 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
 - Fuentes en una pestaña por addon: primero español, luego inglés y mejor calidad; oculta otros idiomas
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay
+- Tamaño, color y retraso de los subtítulos de los addons
+- Historial de los últimos cortes de vídeo
 - Siguiente episodio automático, con cuenta atrás
 - Si el vídeo se queda parado, lo reintenta una vez en el mismo punto y luego deja elegir otra fuente
 - Reproductor nativo de Apple para HLS, MP4 y MOV
@@ -31,7 +33,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - El HDR y el Dolby Vision que se abren con VLC (casi siempre MKV) pueden verse con los colores mal.
 - No reproduce torrents ni YouTube.
 - Con VLC, de las cabeceras que pida un addon solo se envían User-Agent y Referer.
-- La página de addons no pide contraseña: cualquiera en la red de casa puede usarla. No abras
+- La página de addons pide el código que sale en la tele, pero la conexión va sin cifrar. No abras
   el puerto 8080 en el router. Las direcciones completas no se muestran, porque pueden llevar claves.
   La copia de seguridad sí las incluye, por eso hay que aceptarla en la tele: guarda bien el archivo.
 - Los textos en español son de [TMDB](https://www.themoviedb.org). Se piden a dos copias públicas de su addon de

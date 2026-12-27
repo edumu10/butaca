@@ -341,7 +341,25 @@ private struct PlayerController: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        controller.transportBarCustomMenuItems = [menu]
+        controller.transportBarCustomMenuItems = [menu, settings]
+    }
+
+    /// Con el reproductor de Apple solo afecta a los subtítulos de los addons; los del vídeo se ajustan en tvOS.
+    private var settings: UIMenu {
+        let later = UIAction(title: "Más tarde (+0,5 s)", attributes: .keepsMenuPresented) { _ in subtitles.shift(by: SubtitleDelay.step) }
+        let sooner = UIAction(title: "Antes (−0,5 s)", attributes: .keepsMenuPresented) { _ in subtitles.shift(by: -SubtitleDelay.step) }
+        let reset = UIAction(title: "Quitar el retraso") { _ in subtitles.setDelay(0) }
+        let sizes = SubtitleStyle.Size.allCases.map { size in
+            UIAction(title: size.rawValue, state: size == subtitles.style.size ? .on : .off) { _ in subtitles.style.size = size }
+        }
+        let colors = SubtitleStyle.Color.allCases.map { color in
+            UIAction(title: color.rawValue, state: color == subtitles.style.color ? .on : .off) { _ in subtitles.style.color = color }
+        }
+        return UIMenu(title: "Ajustar subtítulos", image: UIImage(systemName: "textformat.size"), children: [
+            UIMenu(title: "Retraso: \(SubtitleDelay.text(subtitles.delay))", children: [later, sooner, reset]),
+            UIMenu(title: "Tamaño", children: sizes),
+            UIMenu(title: "Color", children: colors)
+        ])
     }
 
     /// Un submenú por idioma, junto a los controles habituales de Apple.
@@ -477,7 +495,7 @@ final class PlayerModel: ObservableObject {
         let cut = PlaybackCut(player: "Apple", state: state, position: lastPosition ?? 0,
                               duration: item.duration.seconds, silence: watch.silence())
         let again = begun && watch.useRetry()
-        cut.log(retrying: again)
+        CutLog.shared.add(cut, title: request?.target.title ?? "", retried: again)
         if again { return retry() }
         persist()
         player.pause()

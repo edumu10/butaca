@@ -414,6 +414,7 @@ final class VLCController: UIViewController {
         let audio = audioTracks.filter { $0.index >= 0 }
         guard !languagesChosen, !audio.isEmpty else { return }
         languagesChosen = true
+        applyDelay()
         if let tracksInUse {
             player.currentAudioTrackIndex = tracksInUse.audio
             player.currentVideoSubTitleIndex = tracksInUse.subtitle
@@ -485,7 +486,53 @@ final class VLCController: UIViewController {
                 self?.showExternalSubtitles()
             })
         }
+        menu.addAction(UIAlertAction(title: "Ajustar subtítulos", style: .default) { [weak self] _ in self?.showSubtitleSettings() })
         menu.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        present(menu, animated: true)
+    }
+
+    private func applyDelay() { player.currentVideoSubTitleDelay = Int(subtitles.delay * 1_000_000) }
+
+    private func showSubtitleSettings() {
+        let menu = UIAlertController(title: "Ajustar subtítulos", message: "El tamaño y el color solo cambian los subtítulos de los addons.",
+                                     preferredStyle: .actionSheet)
+        menu.addAction(UIAlertAction(title: "Retraso: \(SubtitleDelay.text(subtitles.delay))", style: .default) { [weak self] _ in
+            self?.showDelay()
+        })
+        menu.addAction(UIAlertAction(title: "Tamaño: \(subtitles.style.size.rawValue)", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let sizes = SubtitleStyle.Size.allCases
+            self.choose("Tamaño", sizes.map(\.rawValue), current: self.subtitles.style.size.rawValue) { self.subtitles.style.size = sizes[$0] }
+        })
+        menu.addAction(UIAlertAction(title: "Color: \(subtitles.style.color.rawValue)", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let colors = SubtitleStyle.Color.allCases
+            self.choose("Color", colors.map(\.rawValue), current: self.subtitles.style.color.rawValue) { self.subtitles.style.color = colors[$0] }
+        })
+        menu.addAction(UIAlertAction(title: "Cerrar", style: .cancel))
+        present(menu, animated: true)
+    }
+
+    private func choose(_ title: String, _ names: [String], current: String, set: @escaping (Int) -> Void) {
+        let options = names.enumerated().map { Track(index: Int32($0.offset), name: $0.element) }
+        choose(title, options, current: Int32(names.firstIndex(of: current) ?? -1)) { set(Int($0)) }
+    }
+
+    /// Vuelve a abrirse tras cada cambio, para ir ajustando mientras se ve el vídeo.
+    private func showDelay() {
+        let menu = UIAlertController(title: "Retraso de los subtítulos", message: SubtitleDelay.text(subtitles.delay), preferredStyle: .actionSheet)
+        func add(_ title: String, _ change: @escaping () -> Void) {
+            menu.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                change()
+                self?.applyDelay()
+                self?.showDelay()
+            })
+        }
+        let subtitles = subtitles
+        add("Más tarde (+0,5 s)") { subtitles.shift(by: SubtitleDelay.step) }
+        add("Antes (−0,5 s)") { subtitles.shift(by: -SubtitleDelay.step) }
+        if subtitles.delay != 0 { add("Quitar el retraso") { subtitles.setDelay(0) } }
+        menu.addAction(UIAlertAction(title: "Listo", style: .cancel))
         present(menu, animated: true)
     }
 
@@ -643,7 +690,7 @@ extension VLCController {
                               duration: duration, silence: watch.silence())
         persist()
         let retry = everPlayed && watch.useRetry()
-        cut.log(retrying: retry)
+        CutLog.shared.add(cut, title: titleLabel.text ?? "", retried: retry)
         if retry { reopen() } else { ask(cut) }
     }
 

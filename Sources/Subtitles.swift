@@ -119,8 +119,17 @@ final class ExternalSubtitles: ObservableObject {
     /// Por qué no hay nada que elegir, o nil si lo hay.
     @Published private(set) var notice: String? = "Buscando…"
     let view = SubtitleView()
+    @Published var style = SubtitleStyle.load() {
+        didSet {
+            style.save()
+            view.style = style
+        }
+    }
+    /// Solo vale para este vídeo. También se aplica a los subtítulos propios si se ve con VLC.
+    @Published private(set) var delay = 0.0
 
     private var cues: [Cue] = []
+    private var lastTime = 0.0
     private var chosenByHand = false
     /// Addons consultados: dan nombre al menú aunque no encuentren nada.
     private var asked: [String] = []
@@ -220,8 +229,17 @@ final class ExternalSubtitles: ObservableObject {
         cues = Cue.parse(data)
     }
 
+    func shift(by seconds: Double) { setDelay(delay + seconds) }
+
+    func setDelay(_ seconds: Double) {
+        delay = min(max(seconds, -SubtitleDelay.limit), SubtitleDelay.limit)
+        update(time: lastTime)
+    }
+
     func update(time: Double) {
+        lastTime = time
         guard !cues.isEmpty else { return }
+        let time = time - delay
         let now = cues.filter { $0.start <= time && time < $0.end }.map(\.text)
         view.text = now.isEmpty ? nil : now.joined(separator: "\n")
     }
@@ -233,12 +251,18 @@ final class SubtitleView: UIView {
     var text: String? {
         didSet {
             guard text != oldValue else { return }
-            label.attributedText = text.map {
-                NSAttributedString(string: $0, attributes: [
-                    .font: UIFont.systemFont(ofSize: 52, weight: .semibold),
-                    .foregroundColor: UIColor.white, .strokeColor: UIColor.black, .strokeWidth: -3
-                ])
-            }
+            draw()
+        }
+    }
+
+    var style = SubtitleStyle.load() { didSet { draw() } }
+
+    private func draw() {
+        label.attributedText = text.map {
+            NSAttributedString(string: $0, attributes: [
+                .font: UIFont.systemFont(ofSize: style.size.points, weight: .semibold),
+                .foregroundColor: style.color.value, .strokeColor: UIColor.black, .strokeWidth: -3
+            ])
         }
     }
 

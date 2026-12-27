@@ -110,6 +110,7 @@ struct AddonsView: View {
                 if let web = server.address {
                     Label {
                         Text("O desde el navegador de un ordenador o móvil de casa, donde también está la copia de seguridad: ") + Text(web).bold()
+                            + Text(". Código: ") + Text(server.access.spaced).bold()
                     } icon: {
                         Image(systemName: "laptopcomputer")
                     }
@@ -124,6 +125,7 @@ struct AddonsView: View {
                 }
                 Text("Pulsa un addon para quitarlo. Butaca no aloja ni incluye vídeos: el contenido depende de los addons que añadas.")
                     .font(.caption).foregroundStyle(.secondary)
+                NavigationLink { CutsView() } label: { Label("Cortes de vídeo", systemImage: "exclamationmark.triangle") }
                 Text("Butaca \(updater.version) (\(updater.build))").font(.headline).padding(.top, 20)
                 if let release = updater.available {
                     UpdateButton(release: release)

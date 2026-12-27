@@ -1,5 +1,11 @@
 # Cambios
 
+## 0.9.2
+
+- Historial de cortes: en la pestaña Addons se ven los últimos 30, también los que se arreglaron solos.
+- Subtítulos de los addons: tamaño, color y retraso. Con VLC, el retraso también vale para los del vídeo.
+- La página de addons pide el código que aparece en la tele. Tras cinco fallos cambia y hay que esperar un minuto.
+
 ## 0.9.1
 
 - Si el vídeo deja de avanzar 25 segundos sin haberlo pausado, Butaca lo reabre una vez en el mismo punto. Si

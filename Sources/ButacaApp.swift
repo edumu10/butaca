@@ -55,7 +55,7 @@ struct ButacaApp: App {
 /// Las pruebas se ejecutan dentro de la app, que no debe intentar actualizarse mientras tanto.
 private let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
-/// La página del navegador no pide contraseña: la copia, que lleva claves, se autoriza desde el sofá.
+/// Además del código de la página, la copia, que lleva claves, se autoriza desde el sofá.
 /// No es una alerta porque tvOS pone el foco en aceptar, y una pulsación perdida no debe hacerlo.
 private struct ApprovalPrompt: ViewModifier {
     @ObservedObject var server: AddonServer

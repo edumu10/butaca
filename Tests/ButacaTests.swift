@@ -253,6 +253,33 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(watch.useRetry(), "Tras dos minutos bien, otro corte se reintenta")
     }
 
+    func testCutLogKeepsTheLatest() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-cuts"))
+        defaults.removePersistentDomain(forName: "test-cuts")
+        let log = CutLog(defaults: defaults)
+        let cut = PlaybackCut(player: "VLC", state: "x", position: 754, duration: 6600, silence: 26)
+        for i in 0..<35 { log.add(cut, title: "Peli \(i)", retried: i == 34) }
+        let saved = CutLog(defaults: defaults).entries
+        XCTAssertEqual(saved.count, 30)
+        XCTAssertEqual(saved.first?.title, "Peli 34")
+        XCTAssertEqual(saved.first?.retried, true)
+        XCTAssertTrue(try XCTUnwrap(saved.first).detail.contains("26 s sin avanzar"))
+        log.clear()
+        XCTAssertTrue(CutLog(defaults: defaults).entries.isEmpty)
+    }
+
+    func testSubtitleSettings() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-style"))
+        defaults.removePersistentDomain(forName: "test-style")
+        XCTAssertEqual(SubtitleStyle.load(defaults), SubtitleStyle())
+        SubtitleStyle(size: .large, color: .yellow).save(defaults)
+        XCTAssertEqual(SubtitleStyle.load(defaults), SubtitleStyle(size: .large, color: .yellow))
+        XCTAssertEqual(SubtitleDelay.text(-1.5), "1,5 s antes")
+        let subtitles = ExternalSubtitles()
+        for _ in 0..<200 { subtitles.shift(by: SubtitleDelay.step) }
+        XCTAssertEqual(subtitles.delay, SubtitleDelay.limit)
+    }
+
     func testOtherSources() throws {
         let sources = try ["a", "b", "c"].map {
             try JSONDecoder().decode(MediaSource.self, from: Data(#"{"name":"\#($0)","url":"https://a.com/\#($0)"}"#.utf8))
@@ -602,6 +629,7 @@ final class AddonServerTests: XCTestCase {
         let port = try XCTUnwrap(server.port)
         let base = "http://127.0.0.1:\(port)"
 
+        var token = ""
         func send(_ path: String, _ body: [String: String]? = nil, headers: [String: String] = [:]) async throws -> (Int, Data) {
             var request = URLRequest(url: try XCTUnwrap(URL(string: base + path)))
             if let body {
@@ -609,6 +637,7 @@ final class AddonServerTests: XCTestCase {
                 request.httpBody = try JSONEncoder().encode(body)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
+            request.setValue(token, forHTTPHeaderField: "X-Butaca-Token")
             headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
             let (data, response) = try await URLSession.shared.data(for: request)
             return (try XCTUnwrap(response as? HTTPURLResponse).statusCode, data)
@@ -618,6 +647,18 @@ final class AddonServerTests: XCTestCase {
         let page = try await send("/")
         XCTAssertEqual(page.0, 200)
         XCTAssertTrue(String(decoding: page.1, as: UTF8.self).contains("Instalados"))
+
+        // Sin el código no se ve ni se cambia nada.
+        let outside = try await send("/api/addons")
+        XCTAssertEqual(outside.0, 401)
+        let sneaky = try await send("/api/addons", ["url": "https://addon.test/clave-secreta/manifest.json"])
+        XCTAssertEqual(sneaky.0, 401)
+        XCTAssertTrue(store.addons.isEmpty)
+        let mistaken = try await send("/api/login", ["code": "no"])
+        XCTAssertEqual(mistaken.0, 403)
+        let login = try await send("/api/login", ["code": server.access.spaced])
+        XCTAssertEqual(login.0, 200)
+        token = try XCTUnwrap(try JSONDecoder().decode([String: String].self, from: login.1)["token"])
 
         let added = try await send("/api/addons", ["url": "https://addon.test/clave-secreta/manifest.json"])
         XCTAssertEqual(added.0, 200)
@@ -673,6 +714,7 @@ final class AddonServerTests: XCTestCase {
         restore.httpMethod = "POST"
         restore.httpBody = copy.1
         restore.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        restore.setValue(token, forHTTPHeaderField: "X-Butaca-Token")
         waiting = answer(true)
         let (_, response) = try await URLSession.shared.data(for: restore)
         await waiting.value
@@ -680,6 +722,20 @@ final class AddonServerTests: XCTestCase {
         XCTAssertEqual(store.addons.map(\.base), ["https://addon.test/clave-secreta"])
         XCTAssertTrue(library.contains(peli))
         XCTAssertTrue(LibraryStore(defaults: defaults).isWatched(peli, "tt1"))
+    }
+
+    func testPageCodeStopsGuessing() {
+        let now = Date()
+        var access = PageAccess()
+        let first = access.code
+        for _ in 1..<PageAccess.maxFailures { XCTAssertEqual(access.enter("x", now: now), .wrong) }
+        XCTAssertEqual(access.enter("x", now: now), .blocked)
+        XCTAssertEqual(access.enter(access.code, now: now + 30), .blocked, "Ni con el código bueno mientras dura la espera")
+        guard case .token(let token) = access.enter(access.code, now: now + 61) else { return XCTFail() }
+        XCTAssertTrue(access.allows(token))
+        XCTAssertFalse(access.allows(first))
+        XCTAssertFalse(access.allows(""))
+        XCTAssertFalse(access.allows(nil))
     }
 
     func testRequestParsing() {
