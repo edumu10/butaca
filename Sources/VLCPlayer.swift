@@ -624,9 +624,22 @@ extension VLCController {
         if watch.isStalled() { interrupted() }
     }
 
+    private static func name(_ state: VLCMediaPlayerState) -> String {
+        switch state {
+        case .stopped: "detenido"
+        case .opening: "abriendo"
+        case .buffering: "cargando"
+        case .ended: "terminado"
+        case .error: "error"
+        case .playing: "reproduciendo"
+        case .paused: "en pausa"
+        default: "estado \(state.rawValue)"
+        }
+    }
+
     /// Reintenta una vez en el mismo punto y, si vuelve a fallar, pregunta.
     private func interrupted() {
-        let cut = PlaybackCut(player: "VLC", state: VLCMediaPlayerStateToString(player.state), position: position,
+        let cut = PlaybackCut(player: "VLC", state: Self.name(player.state), position: position,
                               duration: duration, silence: watch.silence())
         persist()
         let retry = everPlayed && watch.useRetry()
