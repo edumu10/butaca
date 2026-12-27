@@ -8,13 +8,11 @@ struct SourceInfo {
     /// Líneas verticales; 0 si no se sabe y -1 si está grabada en un cine.
     var quality = 0
     var gigabytes = 0.0
-    var isWolfmax = false
 
     /// `title` es el de la película: «The Italian Job» no está en italiano.
     init(_ source: MediaSource, title: String = "") {
         var text = [source.name, source.title, source.description, source.behaviorHints?.filename]
             .compactMap { $0 }.joined(separator: "\n").lowercased()
-        isWolfmax = text.contains("wolfmax")
         gigabytes = Self.size(source.behaviorHints?.videoSize, text)
 
         // «Subs español» habla de los subtítulos, no del audio.
@@ -24,7 +22,7 @@ struct SourceInfo {
         }
         let words = Self.words(text)
         quality = Self.quality(words)
-        language = Self.language(words.subtracting(Self.words(title.lowercased())), flags: Self.flags(text), wolfmax: isWolfmax)
+        language = Self.language(words.subtracting(Self.words(title.lowercased())), flags: Self.flags(text))
     }
 
     var isSpanish: Bool { language == .castilian || language == .latin }
@@ -71,11 +69,11 @@ struct SourceInfo {
         }.map { String($0) })
     }
 
-    private static func language(_ words: Set<String>, flags: Set<String>, wolfmax: Bool) -> Language {
+    private static func language(_ words: Set<String>, flags: Set<String>) -> Language {
         // VOSE: versión original con subtítulos en español.
         let original = !words.isDisjoint(with: ["vose", "vos", "vosi", "subtitulado", "subtitulada"])
         if !original {
-            if wolfmax || flags.contains("🇪🇸") || !words.isDisjoint(with: ["castellano", "castilian"]) { return .castilian }
+            if flags.contains("🇪🇸") || !words.isDisjoint(with: ["castellano", "castilian"]) { return .castilian }
             if flags.contains("🇲🇽") || !words.isDisjoint(with: ["latino", "latam"]) { return .latin }
             if !words.isDisjoint(with: ["español", "espanol", "spanish", "esp", "spa"]) { return .castilian }
         }
@@ -93,7 +91,7 @@ struct RankedSource {
     var source: MediaSource
     var info: SourceInfo
 
-    /// Wolfmax, castellano, latino, inglés y sin idioma indicado; en cada grupo, de más a menos calidad.
+    /// Castellano, latino, inglés y sin idioma indicado; en cada grupo, de más a menos calidad.
     /// Lo que no se puede reproducir va al final.
     static func sort(_ sources: [MediaSource], title: String) -> [RankedSource] {
         sources.map { RankedSource(source: $0, info: SourceInfo($0, title: title)) }.enumerated()
@@ -114,7 +112,7 @@ struct RankedSource {
     }
 
     private var key: [Double] {
-        [source.unsupportedReason == nil ? 0 : 1, info.isWolfmax ? 0 : 1, Double(info.language.rawValue),
+        [source.unsupportedReason == nil ? 0 : 1, Double(info.language.rawValue),
          -Double(info.quality), -info.gigabytes]
     }
 }

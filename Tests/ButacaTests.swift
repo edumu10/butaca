@@ -226,10 +226,10 @@ final class LanguageTests: XCTestCase {
             item("sin idioma", "Movie 2160p"), item("italiano", "Movie 2160p 🇮🇹"), item("inglés", "Movie 1080p 🇬🇧"),
             item("español 720", "Peli 720p Castellano"), item("español 4K", "Peli 2160p 💾 20.5 GB 🇬🇧 / 🇪🇸"),
             item("español 4K grande", "Peli 4K 💾 60,1 GB Castellano +Subs"), item("latino", "Peli 2160p Latino"),
-            item("wolfmax", "Peli 1080p www.Wolfmax4k.com"), item("subs", "Movie 1080p English subs español")
+            item("subs", "Movie 1080p English subs español")
         ]
         XCTAssertEqual(RankedSource.sort(sources, title: "").map { $0.source.name }, [
-            "wolfmax", "español 4K grande", "español 4K", "español 720", "latino", "inglés", "subs", "sin idioma", "italiano"])
+            "español 4K grande", "español 4K", "español 720", "latino", "inglés", "subs", "sin idioma", "italiano"])
     }
 
     func testSourceInfo() throws {
