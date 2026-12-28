@@ -16,7 +16,7 @@ concurrency:
 jobs:
   tvos:
     # Runner estándar: gratis en repositorios públicos. No usar los "-large" ni "-xlarge".
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
