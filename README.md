@@ -27,7 +27,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Si el vídeo se queda parado, lo reintenta una vez en el mismo punto y luego deja elegir otra fuente
 - Reproductor nativo de Apple para HLS, MP4 y MOV
 - Con VLC, desliza o mantén izquierda o derecha para ir a cualquier punto, y pulsa para confirmar
-- VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, o si falla el de Apple
+- VLC para MKV, AVI, WebM, WMV, FLV, TS y DASH, para DTS, TrueHD y AV1, o si falla el de Apple
 
 ## Límites
 

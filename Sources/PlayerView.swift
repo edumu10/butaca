@@ -185,7 +185,7 @@ struct SourcesView: View {
                     }
                     if let reason = source.unsupportedReason {
                         Text(reason).font(.caption)
-                    } else if source.needsVLC {
+                    } else if source.usesVLC(info) {
                         Text("Se abre con VLC").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -276,7 +276,7 @@ struct PlayerScreen: View {
                 } cancel: {
                     dismiss()
                 }
-            } else if useVLC || playback.source.needsVLC {
+            } else if useVLC || playback.source.usesVLC(SourceInfo(playback.source)) {
                 // Si Apple falló a mitad, se sigue desde lo último guardado.
                 VLCScreen(source: playback.source, target: playback.target,
                           start: library.resumePosition(playback.target) ?? playback.start, ended: { ended() }, next: nextSource)

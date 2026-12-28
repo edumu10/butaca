@@ -13,8 +13,8 @@ struct SourceInfo {
     var quality = 0
     var gigabytes = 0.0
     var isAV1 = false
-    /// Sonido que el reproductor de Apple no admite.
-    var hasDTS = false
+    /// Solo anuncia DTS o TrueHD, que el reproductor de Apple no admite.
+    var needsOtherAudio = false
 
     /// `title` es el de la película: «The Italian Job» no está en italiano.
     init(_ source: MediaSource, title: String = "") {
@@ -30,7 +30,8 @@ struct SourceInfo {
         let words = Self.words(text)
         quality = Self.quality(words)
         isAV1 = words.contains("av1")
-        hasDTS = !words.isDisjoint(with: ["dts", "dtshd", "truehd"])
+        needsOtherAudio = !words.isDisjoint(with: ["dts", "dtshd", "dtsx", "truehd"])
+            && !words.contains { word in word == "dd" || ["ddp", "dd2", "dd5", "dd7", "eac3", "ac3", "aac"].contains { word.hasPrefix($0) } }
         if !words.isDisjoint(with: ["dv", "dovi"]) || words.isSuperset(of: ["dolby", "vision"]) {
             range = .dolbyVision
         } else if !words.isDisjoint(with: ["hdr", "hdr10", "hdr10plus"]) {

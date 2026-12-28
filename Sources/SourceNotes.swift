@@ -106,6 +106,11 @@ struct SourceWarning: Equatable {
 }
 
 extension MediaSource {
+    /// Lo que el reproductor de Apple no abre, o abriría sin sonido o sin imagen.
+    func usesVLC(_ info: SourceInfo) -> Bool {
+        needsVLC || (unsupportedReason == nil && (info.needsOtherAudio || info.isAV1))
+    }
+
     /// `info` ya debe tener en cuenta lo comprobado.
     func warnings(_ info: SourceInfo, _ note: SourceNote?) -> [SourceWarning] {
         var found: [SourceWarning] = []
@@ -113,7 +118,7 @@ extension MediaSource {
             let day = failed.formatted(.dateTime.day().month().locale(Locale(identifier: "es")))
             found.append(SourceWarning(text: "Se cortó la última vez (\(day))"))
         }
-        if needsVLC {
+        if usesVLC(info) {
             switch info.range {
             case .dolbyVision: found.append(SourceWarning(text: "Dolby Vision con VLC: colores mal y puede pixelarse"))
             case .hdr: found.append(SourceWarning(text: "HDR con VLC: los colores pueden verse mal"))
@@ -124,11 +129,10 @@ extension MediaSource {
             if behaviorHints?.proxyHeaders?.request?.keys.contains(where: { !sent.contains($0.lowercased()) }) == true {
                 found.append(SourceWarning(text: "Pide datos de acceso que VLC no puede enviar: quizá no se abra"))
             }
-        } else if info.hasDTS {
-            found.append(SourceWarning(text: "Audio DTS o TrueHD: puede quedarse sin sonido"))
         }
         if info.isAV1 || note?.isAV1 == true {
-            found.append(SourceWarning(text: "Vídeo AV1: puede ir a tirones"))
+            // El Apple TV no tiene un chip para AV1: lo hace el procesador, y con 4K le cuesta.
+            found.append(SourceWarning(text: "Vídeo AV1: puede ir a tirones", isSerious: info.quality >= 2160))
         }
         if info.gigabytes >= 25 {
             found.append(SourceWarning(text: "Pesa mucho: necesita una conexión muy rápida", isSerious: false))

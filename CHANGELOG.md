@@ -1,5 +1,10 @@
 # Cambios
 
+## 0.9.5
+
+- Lo que anuncia vídeo AV1, o solo audio DTS o TrueHD, se abre directamente con VLC. El reproductor de Apple lo
+  dejaba sin imagen o sin sonido. Si también trae AAC, AC3 o DDP, se sigue abriendo con el de Apple.
+
 ## 0.9.4
 
 - Las fuentes que dicen estar en español aparecen «sin comprobar» hasta que se mira dentro del vídeo. El botón

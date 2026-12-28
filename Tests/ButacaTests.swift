@@ -446,8 +446,20 @@ final class LanguageTests: XCTestCase {
         XCTAssertEqual(count(try item("Peli 2160p DV", "a.mkv")), 1)
         XCTAssertEqual(count(try item("Peli 2160p DV", "a.mp4")), 0, "El reproductor de Apple sí admite Dolby Vision")
         XCTAssertEqual(count(try item("Peli 1080p", "a.mkv", ["Cookie": "x"])), 1)
-        XCTAssertEqual(count(try item("Peli 1080p AV1 DTS 30 GB", "a.mp4")), 3)
+        XCTAssertEqual(count(try item("Peli 1080p AV1 DTS 30 GB", "a.mp4")), 2)
+        XCTAssertEqual(count(try item("Peli 2160p DV TrueHD", "a.mp4")), 1, "Con VLC, Dolby Vision se ve mal")
         XCTAssertEqual(count(try item("Peli 1080p", "a.mkv"), SourceNote(range: .hdr, failed: Date())), 2)
+    }
+
+    func testOpensWithVLCWhatAppleCannotPlay() throws {
+        func usesVLC(_ name: String, _ url: String = "https://a.com/a.mp4") throws -> Bool {
+            let source = try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["name": name, "url": url]))
+            return source.usesVLC(SourceInfo(source))
+        }
+        for name in ["Peli 1080p DTS-HD MA 5.1", "Peli 2160p TrueHD.7.1.Atmos", "Peli 1080p AV1 Opus"] { XCTAssertTrue(try usesVLC(name), name) }
+        for name in ["Peli 1080p AAC", "Peli 2160p DV DDP5.1 Atmos", "Peli 1080p DTS + AC3", "Peli 1080p"] { XCTAssertFalse(try usesVLC(name), name) }
+        XCTAssertTrue(try usesVLC("Peli 1080p", "https://a.com/a.mkv"))
+        XCTAssertFalse(try usesVLC("Peli DTS", "magnet:?xt=1"))
     }
 
     /// Lo que hay en el vídeo manda sobre lo que promete el nombre.
