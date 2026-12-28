@@ -1,18 +1,23 @@
 import UIKit
 
-/// Aspecto de los subtítulos de los addons. Se guarda para todos los vídeos.
+/// Aspecto de los subtítulos. Se guarda para todos los vídeos.
 struct SubtitleStyle: Codable, Equatable {
     enum Size: String, Codable, CaseIterable {
-        case small = "Pequeño", normal = "Normal", large = "Grande", huge = "Muy grande"
+        case tiny = "Muy pequeño", small = "Pequeño", normal = "Normal", large = "Grande", huge = "Muy grande"
 
         var points: CGFloat {
             switch self {
+            case .tiny: 32
             case .small: 42
             case .normal: 52
             case .large: 64
             case .huge: 78
             }
         }
+
+        /// Lo que entiende VLC: cuántas letras de este tamaño caben en el alto del vídeo.
+        /// La pantalla del Apple TV mide 1080 puntos de alto.
+        var vlcRelative: Int { Int((1080 / points).rounded()) }
     }
 
     enum Color: String, Codable, CaseIterable {

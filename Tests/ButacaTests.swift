@@ -280,6 +280,12 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(subtitles.delay, SubtitleDelay.limit)
     }
 
+    /// Si una versión de VLCKit quita el método, el tamaño dejaría de aplicarse sin avisar.
+    func testVLCSubtitleSize() {
+        XCTAssertTrue(VLCController(subtitles: ExternalSubtitles()).player.responds(to: VLCController.sizeSelector))
+        XCTAssertEqual(SubtitleStyle.Size.allCases.map(\.vlcRelative), [34, 26, 21, 17, 14])
+    }
+
     func testOtherSources() throws {
         let sources = try ["a", "b", "c"].map {
             try JSONDecoder().decode(MediaSource.self, from: Data(#"{"name":"\#($0)","url":"https://a.com/\#($0)"}"#.utf8))

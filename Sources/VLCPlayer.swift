@@ -154,6 +154,7 @@ final class VLCController: UIViewController {
         if let start { media.addOption(":start-time=\(Int(start))") }
         player.media = media
         player.delegate = self
+        applySize()
     }
 
     override func loadView() { view = FocusView() }
@@ -493,8 +494,17 @@ final class VLCController: UIViewController {
 
     private func applyDelay() { player.currentVideoSubTitleDelay = Int(subtitles.delay * 1_000_000) }
 
+    /// Los subtítulos del vídeo los dibuja VLC, que sin esto usa letras de una décima parte de la pantalla.
+    /// VLCKit tiene este método, y la app oficial de VLC lo usa, pero no está en sus cabeceras.
+    static let sizeSelector = NSSelectorFromString("setTextRendererFontSize:")
+
+    private func applySize() {
+        guard player.responds(to: Self.sizeSelector) else { return }
+        player.perform(Self.sizeSelector, with: NSNumber(value: subtitles.style.size.vlcRelative))
+    }
+
     private func showSubtitleSettings() {
-        let menu = UIAlertController(title: "Ajustar subtítulos", message: "El tamaño y el color solo cambian los subtítulos de los addons.",
+        let menu = UIAlertController(title: "Ajustar subtítulos", message: "El color solo cambia los subtítulos de los addons.",
                                      preferredStyle: .actionSheet)
         menu.addAction(UIAlertAction(title: "Retraso: \(SubtitleDelay.text(subtitles.delay))", style: .default) { [weak self] _ in
             self?.showDelay()
@@ -502,7 +512,10 @@ final class VLCController: UIViewController {
         menu.addAction(UIAlertAction(title: "Tamaño: \(subtitles.style.size.rawValue)", style: .default) { [weak self] _ in
             guard let self else { return }
             let sizes = SubtitleStyle.Size.allCases
-            self.choose("Tamaño", sizes.map(\.rawValue), current: self.subtitles.style.size.rawValue) { self.subtitles.style.size = sizes[$0] }
+            self.choose("Tamaño", sizes.map(\.rawValue), current: self.subtitles.style.size.rawValue) {
+                self.subtitles.style.size = sizes[$0]
+                self.applySize()
+            }
         })
         menu.addAction(UIAlertAction(title: "Color: \(subtitles.style.color.rawValue)", style: .default) { [weak self] _ in
             guard let self else { return }

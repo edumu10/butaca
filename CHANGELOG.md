@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.9.3
+
+- Con VLC, el tamaño de los subtítulos también cambia los que vienen dentro del vídeo. Antes solo cambiaba los de
+  los addons, y los del vídeo salían mucho más grandes. No afecta a los que son imágenes ni a los que traen su
+  propio diseño.
+- Nuevo tamaño «Muy pequeño».
+
 ## 0.9.2
 
 - Historial de cortes: en la pestaña Addons se ven los últimos 30, también los que se arreglaron solos.
