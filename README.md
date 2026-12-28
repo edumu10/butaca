@@ -19,6 +19,7 @@ fichas y subtítulos; el contenido depende de los addons que añada cada persona
 - Al abrirse, se actualiza sola con atvloadly si hay versión nueva; también hay un botón (dirección en `Updater.swift`)
 - Mi lista, Seguir viendo y reanudación (guardado solo en el Apple TV)
 - Fuentes en una pestaña por addon: primero español, luego inglés y mejor calidad; oculta otros idiomas
+- Comprueba qué fuentes tienen de verdad audio en español y avisa de las que pueden dar problemas
 - Audio en español si lo hay; si no, subtítulos en español del vídeo o de los addons (SRT y WebVTT), y en inglés si no hay
 - Tamaño, color y retraso de los subtítulos de los addons; con VLC, tamaño y retraso también en los del vídeo
 - Historial de los últimos cortes de vídeo

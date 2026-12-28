@@ -9,6 +9,8 @@ struct SourcesView: View {
     @State private var target: PlayTarget
     @EnvironmentObject private var addons: AddonStore
     @EnvironmentObject private var library: LibraryStore
+    @ObservedObject private var notes = SourceNotes.shared
+    @State private var checkTask: Task<Void, Never>?
     @State private var tabs: [Addon] = []
     @State private var answers: [String: Answer] = [:]
     @State private var tab: String?
@@ -37,6 +39,7 @@ struct SourcesView: View {
         .fullScreenCover(item: $playing) { item in
             PlayerScreen(playback: item) { target = $0 }
         }
+        .onDisappear { checkTask?.cancel() }
     }
 
     private var searching: some View {
@@ -85,6 +88,8 @@ struct SourcesView: View {
     }
 
     private func play(_ source: MediaSource, _ addon: Addon) {
+        // La conexión, para el vídeo.
+        checkTask?.cancel()
         var others: [MediaSource] = []
         if case .sources(let list) = answers[addon.id] { others = source.others(in: visible(list).map(\.source)) }
         playing = Playback(addon: addon, source: source, target: target, start: library.resumePosition(target), others: others)
@@ -118,7 +123,7 @@ struct SourcesView: View {
         .focusSection()
     }
 
-    private func visible(_ list: [RankedSource]) -> [RankedSource] { list.filter { $0.info.language != .other } }
+    private func visible(_ list: [RankedSource]) -> [RankedSource] { list.filter { $0.info.checked(notes[$0.source]).language != .other } }
 
     @ViewBuilder private func content(_ addon: Addon) -> some View {
         switch answers[addon.id] {
@@ -130,6 +135,7 @@ struct SourcesView: View {
             let shown = showOthers ? list : visible(list)
             let hidden = list.count - shown.count
             if list.isEmpty { Text("No tiene fuentes para este título.").foregroundStyle(.secondary) }
+            checkButton(shown.map(\.source))
             ForEach(Array(shown.enumerated()), id: \.offset) { _, item in row(item, addon) }
             if hidden > 0 {
                 Button("Mostrar \(hidden) en otros idiomas") { showOthers = true }
@@ -137,8 +143,25 @@ struct SourcesView: View {
         }
     }
 
+    /// Hay que pedirlo: abre cada enlace, y con algunos servicios eso cuenta como uso.
+    @ViewBuilder private func checkButton(_ sources: [MediaSource]) -> some View {
+        let waiting = sources.filter { $0.unsupportedReason == nil && notes[$0]?.audio == nil && !notes.isUnreachable($0) }.prefix(10)
+        if !notes.checking.isEmpty {
+            // Sigue siendo un botón para no perder el foco.
+            Button {} label: { HStack(spacing: 20) { ProgressView(); Text("Comprobando el idioma…") } }
+        } else if !waiting.isEmpty {
+            Button {
+                checkTask = Task { await notes.check(Array(waiting)) }
+            } label: {
+                Label(waiting.count == 1 ? "Comprobar el idioma de 1 fuente" : "Comprobar el idioma de \(waiting.count) fuentes", systemImage: "waveform.badge.magnifyingglass")
+            }
+        }
+    }
+
     private func row(_ item: RankedSource, _ addon: Addon) -> some View {
         let source = item.source
+        let note = notes[source]
+        let info = item.info.checked(note)
         return Button {
             play(source, addon)
         } label: {
@@ -146,14 +169,24 @@ struct SourcesView: View {
                 Image(systemName: source.unsupportedReason == nil ? "play.circle" : "nosign")
                 VStack(alignment: .leading) {
                     Text(source.name ?? "Fuente").lineLimit(2)
-                    if !item.info.summary.isEmpty { Text(item.info.summary).font(.callout).bold() }
+                    if !info.summary.isEmpty { Text(info.summary).font(.callout).bold() }
+                    if source.unsupportedReason == nil {
+                        if notes.isUnreachable(source) {
+                            Label("No se ha podido comprobar el idioma", systemImage: "questionmark.circle").font(.caption)
+                        } else if let status = item.info.languageStatus(note) {
+                            Label(status.text, systemImage: status.symbol).font(.caption)
+                        }
+                        ForEach(source.warnings(info, note), id: \.text) { warning in
+                            Label(warning.text, systemImage: "exclamationmark.triangle").font(.caption)
+                        }
+                    }
                     if let detail = source.title ?? source.description {
                         Text(detail).font(.caption).lineLimit(3).foregroundStyle(.secondary)
                     }
                     if let reason = source.unsupportedReason {
                         Text(reason).font(.caption)
                     } else if source.needsVLC {
-                        Text(item.info.range == .standard ? "Se abre con VLC" : "Se abre con VLC: los colores pueden verse mal").font(.caption).foregroundStyle(.secondary)
+                        Text("Se abre con VLC").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 // Dentro de un botón, los textos de varias líneas se centran si no se indica.
@@ -196,7 +229,7 @@ struct SourcesView: View {
             // Cada addon se rellena en cuanto responde, sin esperar al más lento.
             for await (addon, sources) in tasks {
                 guard current == generation, !Task.isCancelled else { return }
-                answers[addon.id] = sources.map { Answer.sources(RankedSource.sort($0, title: target.meta.allNames)) } ?? .failed
+                answers[addon.id] = sources.map { Answer.sources(RankedSource.sort($0, title: target.meta.allNames, note: { notes[$0] })) } ?? .failed
                 if impatient { playBest() }
             }
         }
@@ -255,7 +288,12 @@ struct PlayerScreen: View {
             }
         }
         .onAppear { updater.playing = true }
-        .onDisappear { updater.playing = false }
+        .onDisappear {
+            updater.playing = false
+            // Ya con la conexión libre, para que la próxima vez se sepa el idioma de verdad.
+            let seen = playback
+            if !seen.target.isLive { Task { await SourceNotes.shared.check(seen.source) } }
+        }
         .task(id: playback.id) {
             let found = await NextEpisode.target(after: playback.target, addons: addons.addons)
             if !Task.isCancelled { next = found }
@@ -437,6 +475,7 @@ final class PlayerModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.persist()
+                SourceNotes.shared.markWorking(source)
                 self?.ended = true
             }
         })
@@ -497,6 +536,7 @@ final class PlayerModel: ObservableObject {
         let again = begun && watch.useRetry()
         CutLog.shared.add(cut, title: request?.target.title ?? "", retried: again)
         if again { return retry() }
+        if let source = request?.source { SourceNotes.shared.markFailed(source) }
         persist()
         player.pause()
         error = "\(message ?? "La fuente ha dejado de responder.")\n\(cut)"

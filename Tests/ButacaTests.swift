@@ -294,6 +294,47 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(sources[0].others(in: [sources[0]]).isEmpty)
     }
 
+    /// Lee las pistas de los vídeos de muestra, no de su nombre.
+    func testReadsRealLanguages() async throws {
+        for (name, ext, audio, subtitles) in [("prueba", "mkv", SourceNote.Audio.castilian, true), ("ingles", "mkv", .english, false),
+                                              ("prueba", "mp4", .castilian, false)] {
+            let answer = await TrackProbe.report(try fixture(name, ext).1)
+            let report = try XCTUnwrap(answer, "\(name).\(ext)")
+            XCTAssertEqual(report.spokenLanguage, audio, "\(name).\(ext)")
+            XCTAssertEqual(report.subtitles.contains { Spanish.rank($0.text) > 0 }, subtitles, "\(name).\(ext)")
+        }
+    }
+
+    func testReadsTracksFromAPartialFile() throws {
+        let data = [UInt8](try Data(contentsOf: fixture("prueba", "mkv").0))
+        XCTAssertEqual(Matroska.parse(Array(data.prefix(500))), .incomplete)
+        guard case .complete(let report) = Matroska.parse(Array(data.prefix(1100))) else { return XCTFail("Las pistas acaban antes") }
+        XCTAssertEqual(report.audio.map(\.language), ["eng", "spa"])
+        XCTAssertEqual(report.videoCodec, "V_MPEG4/ISO/AVC")
+        XCTAssertEqual(Matroska.parse([0, 0, 0, 24]), .invalid)
+        // Cualquier corte o dato dañado se descarta sin cerrar la app.
+        for length in 0..<1100 { _ = Matroska.parse(Array(data.prefix(length))) }
+        for i in 40..<1069 {
+            var broken = Array(data.prefix(1100))
+            broken[i] = 0xFF
+            _ = Matroska.parse(broken)
+        }
+    }
+
+    func testRemembersWhatWasChecked() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-notes"))
+        defaults.removePersistentDomain(forName: "test-notes")
+        let notes = SourceNotes(defaults: defaults)
+        let source = try fixture("ingles", "mkv").1, missing = try JSONDecoder().decode(MediaSource.self, from: Data(#"{"url":"http://127.0.0.1:9/a.mkv"}"#.utf8))
+        await notes.check([source, missing])
+        XCTAssertNil(notes[source], "Solo se comprueban direcciones web")
+        XCTAssertTrue(notes.isUnreachable(missing))
+        notes.markFailed(source)
+        XCTAssertNotNil(SourceNotes(defaults: defaults)[source]?.failed)
+        notes.markWorking(source)
+        XCTAssertNil(SourceNotes(defaults: defaults)[source]?.failed)
+    }
+
     func testVLCResumes() async throws {
         let played = try await play("prueba", start: 2)
         XCTAssertEqual(played.result, .ended)
@@ -393,6 +434,35 @@ final class LanguageTests: XCTestCase {
                            item("2160p DV Castellano", "c.mp4"), item("1080p English", "d.mkv")]
         XCTAssertEqual(RankedSource.sort(sources, title: "").map { $0.source.name }, [
             "2160p DV Castellano", "1080p Castellano", "2160p HDR Castellano", "1080p English"])
+    }
+
+    func testWarnsAboutProblems() throws {
+        func item(_ name: String, _ file: String, _ headers: [String: String] = [:]) throws -> MediaSource {
+            try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: [
+                "name": name, "url": "https://a.com/\(file)", "behaviorHints": ["proxyHeaders": ["request": headers]]]))
+        }
+        func count(_ source: MediaSource, _ note: SourceNote? = nil) -> Int { source.warnings(SourceInfo(source).checked(note), note).count }
+        XCTAssertEqual(count(try item("Peli 1080p Castellano", "a.mkv", ["User-Agent": "x"])), 0)
+        XCTAssertEqual(count(try item("Peli 2160p DV", "a.mkv")), 1)
+        XCTAssertEqual(count(try item("Peli 2160p DV", "a.mp4")), 0, "El reproductor de Apple sí admite Dolby Vision")
+        XCTAssertEqual(count(try item("Peli 1080p", "a.mkv", ["Cookie": "x"])), 1)
+        XCTAssertEqual(count(try item("Peli 1080p AV1 DTS 30 GB", "a.mp4")), 3)
+        XCTAssertEqual(count(try item("Peli 1080p", "a.mkv"), SourceNote(range: .hdr, failed: Date())), 2)
+    }
+
+    /// Lo que hay en el vídeo manda sobre lo que promete el nombre.
+    func testCheckedLanguageWins() throws {
+        let sources = try ["Peli 2160p Castellano", "Peli 1080p Castellano", "Peli 720p"].map {
+            try JSONDecoder().decode(MediaSource.self, from: JSONSerialization.data(withJSONObject: ["name": $0, "url": "https://a.com/1"]))
+        }
+        let notes = [sources[0]: SourceNote(audio: .english), sources[2]: SourceNote(audio: .castilian)]
+        let sorted = RankedSource.sort(sources, title: "") { notes[$0] }
+        XCTAssertEqual(sorted.map(\.source), [sources[1], sources[2], sources[0]])
+        XCTAssertEqual(sorted[0].info.languageStatus(nil)?.text, "Dice español, sin comprobar")
+        XCTAssertEqual(sorted[1].info.languageStatus(sorted[1].note)?.text, "Comprobado: tiene audio en español")
+        XCTAssertEqual(sorted[2].info.languageStatus(sorted[2].note)?.text, "Comprobado: sin audio en español")
+        XCTAssertEqual(TrackReport(audio: [.init(language: "eng"), .init()]).spokenLanguage, .unlabelled)
+        XCTAssertEqual(TrackReport(audio: [.init(language: "es-419")]).spokenLanguage, .latin)
     }
 
     func testSourceInfo() throws {

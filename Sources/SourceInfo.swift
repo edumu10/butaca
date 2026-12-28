@@ -5,13 +5,16 @@ struct SourceInfo {
     enum Language: Int { case castilian, latin, english, unknown, other }
 
     /// Color del vídeo. Dolby Vision puede verse mal donde no se admite.
-    enum Range { case standard, hdr, dolbyVision }
+    enum Range: String, Codable { case standard, hdr, dolbyVision }
 
     var language = Language.unknown
     var range = Range.standard
     /// Líneas verticales; 0 si no se sabe y -1 si está grabada en un cine.
     var quality = 0
     var gigabytes = 0.0
+    var isAV1 = false
+    /// Sonido que el reproductor de Apple no admite.
+    var hasDTS = false
 
     /// `title` es el de la película: «The Italian Job» no está en italiano.
     init(_ source: MediaSource, title: String = "") {
@@ -26,6 +29,8 @@ struct SourceInfo {
         }
         let words = Self.words(text)
         quality = Self.quality(words)
+        isAV1 = words.contains("av1")
+        hasDTS = !words.isDisjoint(with: ["dts", "dtshd", "truehd"])
         if !words.isDisjoint(with: ["dv", "dovi"]) || words.isSuperset(of: ["dolby", "vision"]) {
             range = .dolbyVision
         } else if !words.isDisjoint(with: ["hdr", "hdr10", "hdr10plus"]) {
@@ -103,13 +108,16 @@ struct SourceInfo {
 
 struct RankedSource {
     var source: MediaSource
+    /// Lo que dice el nombre.
     var info: SourceInfo
+    /// Lo que se sabía de ella al ordenar.
+    var note: SourceNote?
 
     /// Castellano, latino, inglés y sin idioma indicado; en cada grupo, de más a menos calidad.
-    /// Lo que no se puede reproducir va al final. En cada idioma, el HDR que abre VLC va detrás: sale con los
-    /// colores mal (el rojo, rosa), porque VLC 3 para tvOS no lo convierte al color normal.
-    static func sort(_ sources: [MediaSource], title: String) -> [RankedSource] {
-        sources.map { RankedSource(source: $0, info: SourceInfo($0, title: title)) }.enumerated()
+    /// Lo que no se puede reproducir va al final. En cada idioma, lo que puede dar problemas va detrás, como
+    /// el HDR que abre VLC: sale con el rojo en rosa, porque VLC 3 para tvOS no lo convierte al color normal.
+    static func sort(_ sources: [MediaSource], title: String, note: (MediaSource) -> SourceNote? = { _ in nil }) -> [RankedSource] {
+        sources.map { RankedSource(source: $0, info: SourceInfo($0, title: title), note: note($0)) }.enumerated()
             .sorted { a, b in
                 let first = a.element.key + [Double(a.offset)], second = b.element.key + [Double(b.offset)]
                 return first.lexicographicallyPrecedes(second)
@@ -120,14 +128,15 @@ struct RankedSource {
     /// La primera fuente que se puede ver entre todos los addons, con el mismo orden que la lista.
     static func best(in lists: [(addon: Addon, sources: [RankedSource])]) -> (addon: Addon, source: MediaSource)? {
         lists.compactMap { list in
-            list.sources.first { $0.source.unsupportedReason == nil && $0.info.language != .other }.map { (list.addon, $0) }
+            list.sources.first { $0.source.unsupportedReason == nil && $0.info.checked($0.note).language != .other }.map { (list.addon, $0) }
         }
         .min { $0.1.key.lexicographicallyPrecedes($1.1.key) }
         .map { ($0.0, $0.1.source) }
     }
 
     private var key: [Double] {
-        [source.unsupportedReason == nil ? 0 : 1, Double(info.language.rawValue),
-         source.needsVLC && info.range != .standard ? 1 : 0, -Double(info.quality), -info.gigabytes]
+        let info = info.checked(note)
+        return [source.unsupportedReason == nil ? 0 : 1, Double(info.language.rawValue),
+                source.warnings(info, note).contains(where: \.isSerious) ? 1 : 0, -Double(info.quality), -info.gigabytes]
     }
 }

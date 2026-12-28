@@ -626,6 +626,7 @@ final class VLCController: UIViewController {
         guard !reported, !closed else { return }
         reported = true
         persist()
+        if result == .ended, let source = request?.source { SourceNotes.shared.markWorking(source) }
         finish?(result)
     }
 
@@ -704,7 +705,9 @@ extension VLCController {
         persist()
         let retry = everPlayed && watch.useRetry()
         CutLog.shared.add(cut, title: titleLabel.text ?? "", retried: retry)
-        if retry { reopen() } else { ask(cut) }
+        if retry { return reopen() }
+        if let source = request?.source { SourceNotes.shared.markFailed(source) }
+        ask(cut)
     }
 
     private func reopen() {

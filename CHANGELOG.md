@@ -1,5 +1,15 @@
 # Cambios
 
+## 0.9.4
+
+- Las fuentes que dicen estar en español aparecen «sin comprobar» hasta que se mira dentro del vídeo. El botón
+  «Comprobar el idioma» lee las pistas de audio de diez en diez, sin reproducirlas, y lo recuerda. Se fía de la
+  etiqueta del archivo: no escucha el audio.
+- Avisos de lo que puede verse mal: cortes anteriores, HDR y Dolby Vision con VLC, AV1, DTS o TrueHD con el
+  reproductor de Apple, datos de acceso que VLC no envía y archivos de 25 GB o más.
+- Lo comprobado manda sobre el nombre al ordenar y al elegir la mejor fuente. Lo que puede dar problemas va
+  detrás de lo demás de su idioma.
+
 ## 0.9.3
 
 - Con VLC, el tamaño de los subtítulos también cambia los que vienen dentro del vídeo. Antes solo cambiaba los de
