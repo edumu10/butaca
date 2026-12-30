@@ -1,0 +1,34 @@
+name: Reintentar
+
+# GitHub cancela la compilación si en 15 minutos no encuentra un Mac libre. Aquí se vuelve a pedir.
+on:
+  workflow_run:
+    workflows: [Compilar]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  reintentar:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Volver a pedir un Mac
+        run: |
+          # Solo si el motivo es la falta de Mac: un fallo del código no se arregla repitiendo.
+          IDS=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" \
+            --jq '.jobs[] | select(.name | startswith("tvos")) | select(.conclusion != "success") | .id')
+          test -n "$IDS" || exit 0
+          for ID in $IDS; do
+            if ! gh api "repos/$GH_REPO/check-runs/$ID/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+              echo "El trabajo $ID ha fallado por otra causa."
+              exit 0
+            fi
+          done
+          gh run rerun "$RUN" --failed
