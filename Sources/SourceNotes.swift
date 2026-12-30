@@ -10,7 +10,7 @@ struct SourceNote: Codable, Equatable {
     var spanishSubtitles = false
     var isAV1 = false
     var range: SourceInfo.Range?
-    /// Última vez que se cortó y no se pudo recuperar.
+    /// Última vez que se cortó sin remedio o que no se vio la imagen.
     var failed: Date?
     var updated = Date()
 }
@@ -116,7 +116,7 @@ extension MediaSource {
         var found: [SourceWarning] = []
         if let failed = note?.failed {
             let day = failed.formatted(.dateTime.day().month().locale(Locale(identifier: "es")))
-            found.append(SourceWarning(text: "Se cortó la última vez (\(day))"))
+            found.append(SourceWarning(text: "Dio problemas la última vez (\(day))"))
         }
         if usesVLC(info) {
             switch info.range {

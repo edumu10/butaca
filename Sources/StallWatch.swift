@@ -46,6 +46,23 @@ struct StallWatch {
     }
 }
 
+/// Detecta que el tiempo avanza sin que haya imagen. Se consulta una vez por segundo.
+struct ImageWatch {
+    static let title = "No se ve la imagen"
+    static let message = "El vídeo avanza, pero parece que no hay imagen. Si la ves, elige «Seguir así»."
+
+    /// Segundos seguidos sin imagen antes de preguntar.
+    var limit = 10
+    /// Solo se pregunta una vez por fuente.
+    var asked = false
+    private var seconds = 0
+
+    mutating func isMissing(hasImage: Bool, advancing: Bool) -> Bool {
+        if hasImage { seconds = 0 } else if advancing { seconds += 1 }
+        return !asked && seconds >= limit
+    }
+}
+
 /// Datos de un corte. No incluye la dirección de la fuente, que puede llevar claves.
 struct PlaybackCut: CustomStringConvertible {
     var player: String

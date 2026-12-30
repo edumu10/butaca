@@ -7,6 +7,8 @@ struct DetailView: View {
     @State private var full: Meta?
     @State private var loading = true
     @State private var loaded = false
+    /// Addons de fichas que no han respondido.
+    @State private var silent: [String] = []
     /// Oculta un momento los textos para que no se vean primero en inglés.
     @State private var translating = true
     @State private var season: Int?
@@ -109,7 +111,17 @@ struct DetailView: View {
 
     @ViewBuilder private var episodes: some View {
         if meta.videos.isEmpty {
-            if loading { ProgressView() } else { Text("Ningún addon tiene los episodios.").foregroundStyle(.secondary) }
+            if loading {
+                ProgressView()
+            } else if silent.isEmpty {
+                Text("Ningún addon tiene los episodios.").foregroundStyle(.secondary)
+            } else {
+                Text("No ha respondido: \(silent.joined(separator: ", "))").foregroundStyle(.secondary)
+                Button("Reintentar") {
+                    loaded = false
+                    Task { await load() }
+                }
+            }
         } else {
             let selected = season ?? initialSeason
             if meta.seasons.count > 1 {
@@ -210,6 +222,7 @@ struct DetailView: View {
         loading = true
         async let spanish = SpanishTexts.shared.texts(type: preview.type, id: preview.id)
         var result: Meta?
+        var failed: [String] = []
         for addon in addons.addons where addon.manifest.supports("meta", type: preview.type, id: preview.id) {
             if var found = try? await AddonClient.meta(addon, type: preview.type, id: preview.id) {
                 let known = result ?? preview
@@ -224,8 +237,12 @@ struct DetailView: View {
                 }
                 full = result
                 if preview.type == "movie" || !found.videos.isEmpty { break }
+            } else {
+                failed.append(addon.manifest.name)
             }
         }
+        guard !Task.isCancelled else { return }
+        silent = failed
         loading = false
         // En las series el botón de reproducir aparece ahora, cuando ya se conocen los episodios.
         if isEpisodic, result != nil { playFocused = true }

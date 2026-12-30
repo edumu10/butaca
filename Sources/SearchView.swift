@@ -28,6 +28,8 @@ struct SearchView: View {
                 if rows.isEmpty && !term.isEmpty {
                     if searched != key {
                         ProgressView().frame(maxWidth: .infinity)
+                    } else if !addons.addons.contains(where: { $0.manifest.catalogs.contains(where: \.isSearchable) }) {
+                        Text("Ninguno de tus addons permite buscar.").foregroundStyle(.secondary)
                     } else if failures == 0 {
                         ContentUnavailableView.search(text: term)
                     }
@@ -115,6 +117,9 @@ struct AddonsView: View {
                         Image(systemName: "laptopcomputer")
                     }
                     .font(.callout)
+                } else {
+                    Text("La página para añadir addons desde el móvil no está disponible. Comprueba la red del Apple TV.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if busy { ProgressView() }
                 if let error { Text(error).foregroundStyle(.red) }

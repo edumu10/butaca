@@ -1,5 +1,25 @@
 import Foundation
 
+extension UserDefaults {
+    /// Lee una lista guardada. Si algo no se entiende, conserva el resto y aparta una copia del original,
+    /// porque lo siguiente que se guarde lo sustituye.
+    func list<T: Decodable>(_ type: T.Type, _ key: String) -> [T]? {
+        guard let data = self.data(forKey: key) else { return nil }
+        let found = try? JSONDecoder().decode([Lossy<T>].self, from: data)
+        if found?.contains(where: { $0.value == nil }) ?? true { set(data, forKey: key + "-rescate") }
+        let good = found?.compactMap(\.value)
+        // Si no se salva nada, cuenta como ilegible y no como una lista vacía.
+        return found?.isEmpty == false && good?.isEmpty == true ? nil : good
+    }
+
+    func table<T: Decodable>(_ type: T.Type, _ key: String) -> [String: T]? {
+        guard let data = self.data(forKey: key) else { return nil }
+        let found = try? JSONDecoder().decode([String: Lossy<T>].self, from: data)
+        if found?.values.contains(where: { $0.value == nil }) ?? true { set(data, forKey: key + "-rescate") }
+        return found?.compactMapValues(\.value)
+    }
+}
+
 @MainActor
 final class AddonStore: ObservableObject {
     static let cinemeta = "https://v3-cinemeta.strem.io"
@@ -13,7 +33,7 @@ final class AddonStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: key), let saved = try? JSONDecoder().decode([Addon].self, from: data) {
+        if let saved = defaults.list(Addon.self, key) {
             addons = saved
             isConfigured = true
         }
@@ -89,9 +109,9 @@ final class LibraryStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        items = load([Meta].self, "library") ?? []
-        progress = load([String: WatchProgress].self, "progress") ?? [:]
-        if let saved = load([String: WatchedTitle].self, "watched") {
+        items = defaults.list(Meta.self, "library") ?? []
+        progress = defaults.table(WatchProgress.self, "progress") ?? [:]
+        if let saved = defaults.table(WatchedTitle.self, "watched") {
             watched = saved
         } else {
             // Antes de la 0.9.0 lo terminado solo constaba en el progreso.
@@ -197,8 +217,9 @@ final class LibraryStore: ObservableObject {
         return p.position
     }
 
-    private func load<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    /// Por dónde va una reproducción empezada en `date`, aunque ya cuente como vista.
+    func position(_ target: PlayTarget, since date: Date) -> Double? {
+        progress[target.key].flatMap { $0.updated >= date ? $0.position : nil }
     }
 
     private func store<T: Encodable>(_ value: T, _ key: String) {

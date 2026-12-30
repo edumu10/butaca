@@ -1,5 +1,19 @@
 # Cambios
 
+## 0.9.6
+
+Repaso de lo que fallaba sin avisar:
+
+- Con VLC, un corte cerca del final ya no se da por terminado, salvo que falten menos de dos minutos. Al cambiar
+  de fuente se sigue en el mismo punto, aunque el título ya cuente como visto.
+- Si unos subtítulos no se pueden leer, prueba hasta dos más del mismo idioma y, si tampoco, lo dice.
+- Si el tiempo avanza sin imagen, pregunta si probar con el otro reproductor o con otra fuente.
+- Con el reproductor de Apple, el tamaño y el color también cambian los subtítulos del vídeo, y tras un reintento
+  se conservan las pistas elegidas.
+- Si no se sabe si hay otro episodio, lo reintenta y, si sigue sin saberse, lo dice en vez de cerrarse.
+- Los avisos distinguen entre «no hay» y «el addon no ha respondido».
+- Si parte de lo guardado no se puede leer, se conserva el resto y se aparta una copia.
+
 ## 0.9.5
 
 - Lo que anuncia vídeo AV1, o solo audio DTS o TrueHD, se abre directamente con VLC. El reproductor de Apple lo

@@ -9,6 +9,7 @@ struct Playback: Identifiable {
     var start: Double?
     /// Otras fuentes del mismo addon, por si esta falla.
     var others: [MediaSource] = []
+    var began = Date()
 }
 
 extension Meta {
@@ -40,15 +41,22 @@ extension MediaSource {
 }
 
 enum NextEpisode {
-    static func target(after target: PlayTarget, addons: [Addon]) async -> PlayTarget? {
+    /// Nil si no hay más. Da error si no se ha podido saber.
+    static func target(after target: PlayTarget, addons: [Addon]) async throws -> PlayTarget? {
+        var failure: Error?
         guard !target.isLive, target.meta.type != "movie", target.videoId != target.meta.id else { return nil }
         for addon in addons where addon.manifest.supports("meta", type: target.meta.type, id: target.meta.id) {
-            guard let meta = try? await AddonClient.meta(addon, type: target.meta.type, id: target.meta.id),
-                  meta.videos.contains(where: { $0.id == target.videoId }) else { continue }
+            let meta: Meta
+            do { meta = try await AddonClient.meta(addon, type: target.meta.type, id: target.meta.id) } catch {
+                failure = error
+                continue
+            }
+            guard meta.videos.contains(where: { $0.id == target.videoId }) else { continue }
             return await SpanishTexts.shared.translate(meta).episode(after: target.videoId).map {
                 PlayTarget(meta: target.meta, videoId: $0.id, title: "\(target.meta.name) \($0.label)")
             }
         }
+        if let failure { throw failure }
         return nil
     }
 }
@@ -61,7 +69,7 @@ struct NextEpisodeView: View {
     var chooseSource: () -> Void
     var cancel: () -> Void
 
-    private enum Search { case searching, found(MediaSource), missing }
+    private enum Search { case searching, found(MediaSource), missing, failed }
     @State private var seconds = 10
     @State private var search = Search.searching
     @State private var sources: [MediaSource] = []
@@ -74,6 +82,8 @@ struct NextEpisodeView: View {
             switch search {
             case .missing:
                 Text("No he encontrado la misma fuente para este episodio.").foregroundStyle(.secondary)
+            case .failed:
+                Text("\(finished.addon.manifest.name) no ha respondido.").foregroundStyle(.secondary)
             case .searching where seconds == 0:
                 HStack(spacing: 20) { ProgressView(); Text("Buscando la fuente…") }
             default:
@@ -96,7 +106,7 @@ struct NextEpisodeView: View {
             guard !Task.isCancelled else { return }
             let ranked = RankedSource.sort(streams ?? [], title: next.meta.allNames, note: { SourceNotes.shared[$0] }).map(\.source)
             sources = ranked
-            search = finished.source.equivalent(in: ranked).map(Search.found) ?? .missing
+            search = finished.source.equivalent(in: ranked).map(Search.found) ?? (streams == nil ? .failed : .missing)
             if seconds == 0 { playIfFound() }
         }
         .task {

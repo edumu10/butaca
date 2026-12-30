@@ -131,6 +131,10 @@ final class ExternalSubtitles: ObservableObject {
     private var cues: [Cue] = []
     private var lastTime = 0.0
     private var chosenByHand = false
+    /// Los que no se han podido leer.
+    private var broken: Set<String> = []
+    /// Cambia con cada elección; descarta las descargas anteriores.
+    private var generation = 0
     /// Addons consultados: dan nombre al menú aunque no encuentren nada.
     private var asked: [String] = []
     private var finished = false
@@ -165,28 +169,32 @@ final class ExternalSubtitles: ObservableObject {
         add(found)
         let able = addons.filter { $0.manifest.supports("subtitles", type: target.meta.type, id: target.videoId) }
         asked = able.map(\.manifest.name)
-        await withTaskGroup(of: [SubtitleTrack].self) { [extra] group in
+        var silent: [String] = []
+        await withTaskGroup(of: (String, [SubtitleTrack]?).self) { [extra] group in
             for addon in able {
                 group.addTask {
-                    var tracks = (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: extra)) ?? []
-                    if tracks.isEmpty, !extra.isEmpty {
+                    var tracks = try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: extra)
+                    if tracks?.isEmpty ?? true, !extra.isEmpty {
                         // Algunos addons no encuentran nada con los datos del archivo, pero sí con el título.
-                        tracks = (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: [])) ?? []
+                        tracks = (try? await AddonClient.subtitles(addon, type: target.meta.type, id: target.videoId, extra: [])) ?? tracks
                     }
-                    return tracks.map { track in
+                    return (addon.manifest.name, tracks?.map { track in
                         var track = track
                         track.origin = addon.manifest.name
                         return track
-                    }
+                    })
                 }
             }
-            for await more in group { found += more }
+            for await (name, more) in group {
+                if let more { found += more } else { silent.append(name) }
+            }
         }
         guard !Task.isCancelled else { return }
         finished = true
         add(found)
         if tracks.isEmpty {
-            notice = able.isEmpty ? "Instala un addon de subtítulos, como OpenSubtitles" : "No hay subtítulos en español ni en inglés"
+            notice = able.isEmpty ? "Instala un addon de subtítulos, como OpenSubtitles"
+                : silent.isEmpty ? "No hay subtítulos en español ni en inglés" : "No ha respondido: \(silent.sorted().joined(separator: ", "))"
         }
     }
 
@@ -200,7 +208,7 @@ final class ExternalSubtitles: ObservableObject {
 
     private func selectAutomatically() {
         guard wantsSpanish, !chosenByHand, selected == nil else { return }
-        if let best = tracks.first, Spanish.rank(best.lang) > 0 {
+        if let best = tracks.first(where: { !broken.contains($0.url) }), Spanish.rank(best.lang) > 0 {
             Task { await show(best) }
         } else if finished, let fallback {
             self.fallback = nil
@@ -210,7 +218,7 @@ final class ExternalSubtitles: ObservableObject {
 
     /// El mejor que haya, aunque esté en inglés.
     func showBest() {
-        guard !chosenByHand, let best = tracks.first else { return }
+        guard !chosenByHand, let best = tracks.first(where: { !broken.contains($0.url) }) else { return }
         Task { await show(best) }
     }
 
@@ -221,12 +229,38 @@ final class ExternalSubtitles: ObservableObject {
     }
 
     private func show(_ track: SubtitleTrack?) async {
+        generation += 1
+        let current = generation
         selected = track
         cues = []
         view.text = nil
-        guard let track, let url = URL(string: track.url),
-              let (data, _) = try? await URLSession.shared.data(from: url), selected == track else { return }
-        cues = Cue.parse(data)
+        guard let track else { return }
+        // Si uno no se puede leer, se prueban otros dos del mismo idioma.
+        let others = tracks.filter { $0.language == track.language && $0 != track && !broken.contains($0.url) }
+        for candidate in ([track] + others).prefix(3) {
+            selected = candidate
+            let found = await Self.download(candidate)
+            guard current == generation else { return }
+            if !found.isEmpty {
+                cues = found
+                return
+            }
+            broken.insert(candidate.url)
+        }
+        selected = nil
+        view.notify("No se han podido cargar los subtítulos en \(track.language.lowercased())")
+        if !chosenByHand, finished, let fallback {
+            self.fallback = nil
+            fallback()
+        }
+    }
+
+    /// Vacío si no responde o no es un formato conocido.
+    private static func download(_ track: SubtitleTrack) async -> [Cue] {
+        guard let url = URL(string: track.url),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)) else { return [] }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return [] }
+        return Cue.parse(data)
     }
 
     func shift(by seconds: Double) { setDelay(delay + seconds) }
@@ -247,6 +281,19 @@ final class ExternalSubtitles: ObservableObject {
 
 final class SubtitleView: UIView {
     private let label = UILabel()
+    private let toast = UILabel()
+    private(set) var notification: String?
+    /// Cuánto suben los subtítulos para no quedar tapados. El aviso se queda en su sitio.
+    var lift: CGFloat = 0 { didSet { label.transform = CGAffineTransform(translationX: 0, y: -lift) } }
+
+    /// Aviso breve arriba, sin parar el vídeo.
+    func notify(_ message: String) {
+        notification = message
+        toast.text = message
+        toast.alpha = 1
+        UIView.animate(withDuration: 0.5, delay: 6) { self.toast.alpha = 0 }
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
 
     var text: String? {
         didSet {
@@ -277,7 +324,18 @@ final class SubtitleView: UIView {
         label.layer.shadowOffset = .zero
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
+        toast.font = .preferredFont(forTextStyle: .callout)
+        toast.textColor = .white
+        toast.alpha = 0
+        toast.layer.shadowColor = UIColor.black.cgColor
+        toast.layer.shadowOpacity = 1
+        toast.layer.shadowRadius = 6
+        toast.layer.shadowOffset = .zero
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(toast)
         NSLayoutConstraint.activate([
+            toast.centerXAnchor.constraint(equalTo: centerXAnchor),
+            toast.topAnchor.constraint(equalTo: topAnchor, constant: 70),
             label.centerXAnchor.constraint(equalTo: centerXAnchor),
             label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.8),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -70)

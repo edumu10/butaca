@@ -257,8 +257,14 @@ struct PlayerScreen: View {
     @EnvironmentObject private var addons: AddonStore
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var updater: Updater
-    @State private var useVLC = false
+    private enum Engine { case apple, vlc }
+    /// El que se ha elegido a mano en un aviso.
+    @State private var chosen: Engine?
+    private enum Following { case searching, known(PlayTarget?), failed }
+    @State private var following = Following.searching
     @State private var next: PlayTarget?
+    /// Ha terminado sin saber si hay otro episodio.
+    @State private var waiting = false
     @State private var counting = false
 
     var body: some View {
@@ -269,6 +275,8 @@ struct PlayerScreen: View {
                     playback = Playback(addon: playback.addon, source: source, target: next,
                                         start: library.resumePosition(next), others: others)
                     self.next = nil
+                    // VLC se mantiene, pero el siguiente episodio puede venir en un formato que Apple no abre.
+                    if chosen == .apple { chosen = nil }
                     counting = false
                 } chooseSource: {
                     moved(next)
@@ -276,14 +284,17 @@ struct PlayerScreen: View {
                 } cancel: {
                     dismiss()
                 }
-            } else if useVLC || playback.source.usesVLC(SourceInfo(playback.source)) {
+            } else if waiting {
+                FollowingView(failed: lookUpFailed, retry: { Task { await lookUp() } }, close: { dismiss() })
+            } else if chosen.map({ $0 == .vlc }) ?? playback.source.usesVLC(SourceInfo(playback.source)) {
                 // Si Apple falló a mitad, se sigue desde lo último guardado.
                 VLCScreen(source: playback.source, target: playback.target,
-                          start: library.resumePosition(playback.target) ?? playback.start, ended: { ended() }, next: nextSource)
+                          start: place, ended: { ended() }, next: nextSource,
+                          tryApple: playback.source.needsVLC ? nil : { chosen = .apple })
                     .id(playback.id)
             } else {
-                AppleScreen(source: playback.source, target: playback.target, start: playback.start, ended: { ended() },
-                            next: nextSource) { useVLC = true }
+                AppleScreen(source: playback.source, target: playback.target, start: place, ended: { ended() },
+                            next: nextSource) { chosen = .vlc }
                     .id(playback.id)
             }
         }
@@ -295,24 +306,88 @@ struct PlayerScreen: View {
             if !seen.target.isLive { Task { await SourceNotes.shared.check(seen.source) } }
         }
         .task(id: playback.id) {
-            let found = await NextEpisode.target(after: playback.target, addons: addons.addons)
-            if !Task.isCancelled { next = found }
+            waiting = false
+            following = .searching
+            // Con tres intentos se superan los fallos pasajeros. Al terminar el vídeo se puede volver a probar.
+            for pause in [0, 10, 60] {
+                try? await Task.sleep(for: .seconds(pause))
+                guard !Task.isCancelled else { return }
+                await lookUp()
+                if case .known = following { return }
+            }
         }
     }
+
+    private func lookUp() async {
+        let id = playback.id
+        following = .searching
+        let result: Following
+        do { result = .known(try await NextEpisode.target(after: playback.target, addons: addons.addons)) } catch {
+            result = .failed
+        }
+        guard !Task.isCancelled, id == playback.id else { return }
+        following = result
+        guard case .known(let found) = result else { return }
+        next = found
+        if waiting {
+            waiting = false
+            ended()
+        }
+    }
+
+    private var lookUpFailed: Bool {
+        if case .failed = following { return true }
+        return false
+    }
+
+    /// Por dónde va esta reproducción, aunque ya cuente como vista.
+    private var place: Double? { library.position(playback.target, since: playback.began) ?? playback.start }
 
     /// Abre la siguiente fuente en el mismo punto, o nil si no quedan.
     private var nextSource: (() -> Void)? {
         guard let source = playback.others.first else { return nil }
         return {
-            useVLC = false
+            let place = place
+            chosen = nil
             playback = Playback(addon: playback.addon, source: source, target: playback.target,
-                                start: library.resumePosition(playback.target) ?? playback.start,
+                                start: place,
                                 others: Array(playback.others.dropFirst()))
         }
     }
 
     private func ended() {
-        if next == nil { dismiss() } else { counting = true }
+        switch following {
+        case .known(.none): dismiss()
+        case .known: counting = true
+        case .searching: waiting = true
+        case .failed:
+            waiting = true
+            Task { await lookUp() }
+        }
+    }
+}
+
+/// Al terminar, mientras se averigua si hay otro episodio.
+private struct FollowingView: View {
+    var failed: Bool
+    var retry: () -> Void
+    var close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 40) {
+            if failed {
+                Text("No se ha podido saber si hay otro episodio").font(.title2)
+                Text("Los addons no responden. Puede ser algo pasajero.").foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 20) { ProgressView(); Text("Buscando el siguiente episodio…") }
+            }
+            HStack(spacing: 40) {
+                if failed { Button("Reintentar", action: retry) }
+                Button("Salir", action: close)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
     }
 }
 
@@ -357,6 +432,23 @@ private struct AppleScreen: View {
             } message: {
                 Text(model.error ?? "")
             }
+            .alert(ImageWatch.title, isPresented: Binding(get: { model.noImage && model.error == nil && !switching }, set: { if !$0 { model.noImage = false } })) {
+                Button("Probar con VLC") {
+                    switching = true
+                    SourceNotes.shared.markFailed(source)
+                    tryVLC()
+                }
+                if let next {
+                    Button("Siguiente fuente") {
+                        switching = true
+                        SourceNotes.shared.markFailed(source)
+                        next()
+                    }
+                }
+                Button("Seguir así", role: .cancel) {}
+            } message: {
+                Text(ImageWatch.message)
+            }
     }
 
     /// Con el botón Menu el aviso se cierra sin pulsar nada. Se espera un instante porque
@@ -380,9 +472,10 @@ private struct PlayerController: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         controller.transportBarCustomMenuItems = [menu, settings]
+        model.apply(subtitles.style)
     }
 
-    /// Con el reproductor de Apple solo afecta a los subtítulos de los addons; los del vídeo se ajustan en tvOS.
+    /// El tamaño y el color valen también para los subtítulos del vídeo; el retraso, solo para los de los addons.
     private var settings: UIMenu {
         let later = UIAction(title: "Más tarde (+0,5 s)", attributes: .keepsMenuPresented) { _ in subtitles.shift(by: SubtitleDelay.step) }
         let sooner = UIAction(title: "Antes (−0,5 s)", attributes: .keepsMenuPresented) { _ in subtitles.shift(by: -SubtitleDelay.step) }
@@ -394,7 +487,9 @@ private struct PlayerController: UIViewControllerRepresentable {
             UIAction(title: color.rawValue, state: color == subtitles.style.color ? .on : .off) { _ in subtitles.style.color = color }
         }
         return UIMenu(title: "Ajustar subtítulos", image: UIImage(systemName: "textformat.size"), children: [
-            UIMenu(title: "Retraso: \(SubtitleDelay.text(subtitles.delay))", children: [later, sooner, reset]),
+            UIMenu(title: "Retraso: \(SubtitleDelay.text(subtitles.delay))", children: [
+                UIAction(title: "Solo para los subtítulos de los addons", attributes: .disabled) { _ in }, later, sooner, reset
+            ]),
             UIMenu(title: "Tamaño", children: sizes),
             UIMenu(title: "Color", children: colors)
         ])
@@ -426,6 +521,7 @@ final class PlayerModel: ObservableObject {
     let player = AVPlayer()
     @Published private(set) var error: String?
     @Published private(set) var ended = false
+    @Published var noImage = false
 
     private var timers: [Any] = []
     private var subtitles: ExternalSubtitles?
@@ -437,6 +533,12 @@ final class PlayerModel: ObservableObject {
     private var lastPosition: Double?
     private var request: (source: MediaSource, target: PlayTarget, subtitles: ExternalSubtitles)?
     private var watch = StallWatch()
+    private var image = ImageWatch()
+    /// El vídeo no se puede descodificar, aunque el reproductor lo dé por bueno.
+    private var badVideo = false
+    /// Pistas en uso, para ponerlas igual al reintentar. Nil si no hay ninguna elegida.
+    private var tracksInUse: (audio: Int?, subtitle: Int?)?
+    private var groups: (audio: AVMediaSelectionGroup?, subtitles: AVMediaSelectionGroup?) = (nil, nil)
     private var watchTimer: Timer?
     private var save: ((Double, Double) -> Void)?
 
@@ -502,6 +604,7 @@ final class PlayerModel: ObservableObject {
             MainActor.assumeIsolated { subtitles.update(time: time.seconds) }
         })
         player.replaceCurrentItem(with: item)
+        apply(subtitles.style)
         watch.opened()
         watchTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkProgress() }
@@ -520,7 +623,37 @@ final class PlayerModel: ObservableObject {
                 lastPosition = time
             }
         }
-        if watch.isStalled() { interrupted(nil) }
+        if watch.isStalled() { return interrupted(nil) }
+        guard begun, let item = player.currentItem else { return }
+        let advancing = player.timeControlStatus == .playing && watch.silence() < 2
+        if image.isMissing(hasImage: item.presentationSize != .zero && !badVideo, advancing: advancing) {
+            image.asked = true
+            let cut = PlaybackCut(player: "Apple", state: "sin imagen", position: lastPosition ?? 0, duration: item.duration.seconds, silence: 0)
+            CutLog.shared.add(cut, title: request?.target.title ?? "", retried: false)
+            noImage = true
+        }
+    }
+
+    /// Los subtítulos del vídeo los dibuja Apple. Con el aspecto de fábrica se respetan los ajustes de tvOS.
+    func apply(_ style: SubtitleStyle) {
+        guard let item = player.currentItem else { return }
+        let rules = Self.rules(style)
+        if item.textStyleRules != rules { item.textStyleRules = rules }
+    }
+
+    static func rules(_ style: SubtitleStyle) -> [AVTextStyleRule]? {
+        let normal = SubtitleStyle()
+        var attributes: [String: Any] = [:]
+        if style.size != normal.size {
+            attributes[kCMTextMarkupAttribute_BaseFontSizePercentageRelativeToVideoHeight as String] = Double(style.size.points) / 1080 * 100
+        }
+        if style.color != normal.color {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            style.color.value.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            attributes[kCMTextMarkupAttribute_ForegroundColorARGB as String] = [alpha, red, green, blue].map { Double($0) }
+        }
+        guard !attributes.isEmpty else { return nil }
+        return AVTextStyleRule(textMarkupAttributes: attributes).map { [$0] }
     }
 
     /// Reintenta una vez en el mismo punto y, si vuelve a fallar, avisa.
@@ -546,6 +679,12 @@ final class PlayerModel: ObservableObject {
     func retry() {
         guard let request, let save else { return }
         let position = request.target.isLive ? nil : lastPosition
+        if begun, let selection = player.currentItem?.currentMediaSelection {
+            func index(_ group: AVMediaSelectionGroup?) -> Int? {
+                group.flatMap { group in selection.selectedMediaOption(in: group).flatMap { group.options.firstIndex(of: $0) } }
+            }
+            tracksInUse = (index(groups.audio), index(groups.subtitles))
+        }
         close()
         started = false
         begun = false
@@ -595,8 +734,17 @@ final class PlayerModel: ObservableObject {
     private func chooseLanguages(source: MediaSource, target: PlayTarget) async {
         guard let item = player.currentItem else { return }
         let asset = item.asset
+        badVideo = await Self.isUnplayable(asset)
+        groups = (try? await asset.loadMediaSelectionGroup(for: .audible), try? await asset.loadMediaSelectionGroup(for: .legible))
+        if let tracksInUse {
+            if let group = groups.audio, let i = tracksInUse.audio, group.options.indices.contains(i) { item.select(group.options[i], in: group) }
+            if let group = groups.subtitles {
+                item.select(tracksInUse.subtitle.flatMap { group.options.indices.contains($0) ? group.options[$0] : nil }, in: group)
+            }
+            return
+        }
         var spoken: [String] = []
-        if let group = try? await asset.loadMediaSelectionGroup(for: .audible) {
+        if let group = groups.audio {
             if let best = Self.best(group) { item.select(best, in: group) }
             if let option = item.currentMediaSelection.selectedMediaOption(in: group) { spoken = Self.names(option) }
         } else if let track = try? await asset.loadTracks(withMediaType: .audio).first {
@@ -605,7 +753,7 @@ final class PlayerModel: ObservableObject {
         let known = spoken.filter { $0 != "und" }
         let isSpanish = known.isEmpty ? Spanish.isDubbed(source, title: target.meta.allNames) : known.contains { Spanish.rank($0) > 0 }
         guard !target.isLive else { return }
-        let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+        let legible = groups.subtitles
         if isSpanish {
             if let legible { item.select(nil, in: legible) }
         } else if let legible, let best = Self.best(legible), Self.names(best).contains(where: { Spanish.rank($0) > 0 }) {
@@ -622,6 +770,16 @@ final class PlayerModel: ObservableObject {
             }
             subtitles?.wantsSpanish = true
         }
+    }
+
+    /// Hay vídeo, pero este Apple TV no sabe descodificar ninguna de sus pistas.
+    private static func isUnplayable(_ asset: AVAsset) async -> Bool {
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return false }
+        for track in tracks {
+            let isDecodable = try? await track.load(.isDecodable)
+            if isDecodable != false { return false }
+        }
+        return true
     }
 
     private static func names(_ option: AVMediaSelectionOption) -> [String] {

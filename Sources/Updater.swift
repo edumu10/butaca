@@ -124,7 +124,7 @@ final class Updater: ObservableObject {
         } catch let failure as Failure {
             message = failure.errorDescription
         } catch {
-            message = "atvloadly no responde. Comprueba que está encendido."
+            message = "atvloadly no responde en \(Self.atvloadly). Comprueba que está encendido y que su dirección no ha cambiado."
         }
         busy = false
     }

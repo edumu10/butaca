@@ -9,6 +9,8 @@ struct VLCScreen: View {
     var ended: () -> Void
     /// Pasa a otra fuente, o nil si no hay más.
     var next: (() -> Void)?
+    /// Prueba con el reproductor de Apple, o nil si no abre este formato.
+    var tryApple: (() -> Void)?
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addons: AddonStore
     @StateObject private var subtitles = ExternalSubtitles()
@@ -17,13 +19,14 @@ struct VLCScreen: View {
 
     var body: some View {
         VLCContainer(
-            source: source, target: target, start: start, subtitles: subtitles, hasNext: next != nil,
+            source: source, target: target, start: start, subtitles: subtitles, hasNext: next != nil, hasApple: tryApple != nil,
             save: { library.record(target, position: $0, duration: $1) },
             finish: { result in
                 switch result {
                 case .ended: ended()
                 case .closed: dismiss()
                 case .next: next?()
+                case .apple: tryApple?()
                 case .failed(let message): error = message
                 }
             }
@@ -44,6 +47,7 @@ private struct VLCContainer: UIViewControllerRepresentable {
     var start: Double?
     var subtitles: ExternalSubtitles
     var hasNext: Bool
+    var hasApple: Bool
     var save: (Double, Double) -> Void
     var finish: (VLCController.Result) -> Void
 
@@ -52,6 +56,7 @@ private struct VLCContainer: UIViewControllerRepresentable {
         controller.save = save
         controller.finish = finish
         controller.hasNext = hasNext
+        controller.hasApple = hasApple
         if let url = source.url.flatMap({ URL(string: $0) }) {
             controller.open(url, source: source, target: target, start: start)
         } else {
@@ -74,12 +79,20 @@ private final class FocusView: UIView {
 /// Deslizar el dedo, o mantener izquierda o derecha, mueve la barra a cualquier punto. El vídeo no salta
 /// hasta que se pulsa, así que rozar el mando no hace nada; Menu lo cancela.
 final class VLCController: UIViewController {
-    enum Result: Equatable { case ended, closed, next, failed(String) }
+    enum Result: Equatable { case ended, closed, next, apple, failed(String) }
+
+    /// Un vídeo que acaba a falta de más de esto se ha cortado: dos minutos, o menos si es muy corto.
+    static func isCut(position: Double, duration: Double) -> Bool {
+        let rest = duration - position
+        return duration > 0 && rest > 5 && rest > min(120, duration * 0.08)
+    }
 
     var save: ((Double, Double) -> Void)?
     var finish: ((Result) -> Void)?
     var hasNext = false
+    var hasApple = false
     var watch = StallWatch()
+    private var image = ImageWatch()
 
     private let subtitles: ExternalSubtitles
     private var isDubbed = false
@@ -598,7 +611,7 @@ final class VLCController: UIViewController {
     private func setOverlay(visible: Bool) {
         overlay.isHidden = !visible
         view.layoutIfNeeded()
-        subtitles.view.transform = visible ? CGAffineTransform(translationX: 0, y: -overlay.bounds.height) : .identity
+        subtitles.view.lift = visible ? overlay.bounds.height : 0
     }
 
     private func refresh() {
@@ -663,8 +676,7 @@ final class VLCController: UIViewController {
             // Un reproductor recién creado también está en `stopped`.
             if state == .stopped, !gotTime { return }
             // VLC también termina así si se corta la conexión a mitad.
-            let cut = duration > 0 && position < duration * 0.92 && duration - position > 5
-            if cut || isLive || !everPlayed { interrupted() } else { report(.ended) }
+            if Self.isCut(position: position, duration: duration) || isLive || !everPlayed { interrupted() } else { report(.ended) }
         default:
             break
         }
@@ -682,7 +694,9 @@ extension VLCController {
         guard !asking else { return }
         if userPaused { return watch.rest() }
         if watch.silence() > 3 { spinner.startAnimating() }
-        if watch.isStalled() { interrupted() }
+        if watch.isStalled() { return interrupted() }
+        if gotTime, image.isMissing(hasImage: player.hasVideoOut, advancing: player.isPlaying && watch.silence() < 2),
+           presentedViewController == nil { askAboutImage() }
     }
 
     private static func name(_ state: VLCMediaPlayerState) -> String {
@@ -708,6 +722,24 @@ extension VLCController {
         if retry { return reopen() }
         if let source = request?.source { SourceNotes.shared.markFailed(source) }
         ask(cut)
+    }
+
+    /// El tiempo avanza pero no hay imagen. Puede ser una radio, así que se pregunta sin parar nada.
+    private func askAboutImage() {
+        image.asked = true
+        let cut = PlaybackCut(player: "VLC", state: "sin imagen", position: position, duration: duration, silence: 0)
+        CutLog.shared.add(cut, title: titleLabel.text ?? "", retried: false)
+        func leave(_ result: Result) -> (UIAlertAction) -> Void {
+            { [weak self] _ in
+                if let source = self?.request?.source { SourceNotes.shared.markFailed(source) }
+                self?.report(result)
+            }
+        }
+        let alert = UIAlertController(title: ImageWatch.title, message: ImageWatch.message, preferredStyle: .alert)
+        if hasApple { alert.addAction(UIAlertAction(title: "Probar con el reproductor de Apple", style: .default, handler: leave(.apple))) }
+        if hasNext { alert.addAction(UIAlertAction(title: "Siguiente fuente", style: .default, handler: leave(.next))) }
+        alert.addAction(UIAlertAction(title: "Seguir así", style: .cancel))
+        present(alert, animated: true)
     }
 
     private func reopen() {

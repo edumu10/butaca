@@ -98,6 +98,7 @@ final class PlaybackTests: XCTestCase {
         var result: VLCController.Result?
         var audio: String?
         var subtitle: Int32?
+        var hadImage = false
     }
 
     private func play(_ name: String, start: Double? = nil) async throws -> Played {
@@ -121,6 +122,7 @@ final class PlaybackTests: XCTestCase {
                     let index = controller.player.currentAudioTrackIndex
                     if let track = controller.audioTracks.first(where: { $0.index == index }) { played.audio = track.name }
                     played.subtitle = controller.player.currentVideoSubTitleIndex
+                    if controller.player.hasVideoOut { played.hadImage = true }
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
@@ -138,6 +140,7 @@ final class PlaybackTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(played.saved.last), 2)
         XCTAssertGreaterThan(Spanish.rank(played.audio), 0, "Pista elegida: \(played.audio ?? "ninguna")")
         XCTAssertEqual(played.subtitle, -1)
+        XCTAssertTrue(played.hadImage, "Con imagen, VLC debe decir que la hay")
         XCTAssertFalse(played.subtitles.wantsSpanish)
     }
 
@@ -253,6 +256,25 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(watch.useRetry(), "Tras dos minutos bien, otro corte se reintenta")
     }
 
+    func testCutNearTheEnd() {
+        XCTAssertTrue(VLCController.isCut(position: 6700, duration: 7200), "Faltan más de 8 minutos")
+        XCTAssertFalse(VLCController.isCut(position: 7090, duration: 7200), "Ya son los créditos")
+        XCTAssertTrue(VLCController.isCut(position: 1000, duration: 1200))
+        XCTAssertFalse(VLCController.isCut(position: 3.9, duration: 4))
+        XCTAssertFalse(VLCController.isCut(position: 50, duration: 0))
+    }
+
+    func testAsksOnceWhenThereIsNoImage() {
+        var image = ImageWatch()
+        for _ in 0..<9 { XCTAssertFalse(image.isMissing(hasImage: false, advancing: true)) }
+        XCTAssertFalse(image.isMissing(hasImage: false, advancing: false), "Parado no cuenta")
+        XCTAssertTrue(image.isMissing(hasImage: false, advancing: true))
+        image.asked = true
+        XCTAssertFalse(image.isMissing(hasImage: false, advancing: true))
+        var good = ImageWatch()
+        for i in 0..<60 { XCTAssertFalse(good.isMissing(hasImage: i % 8 == 0, advancing: true)) }
+    }
+
     func testCutLogKeepsTheLatest() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-cuts"))
         defaults.removePersistentDomain(forName: "test-cuts")
@@ -350,6 +372,10 @@ final class PlaybackTests: XCTestCase {
         for _ in 0..<100 where model.player.rate == 0 { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertNil(model.error)
         let item = try XCTUnwrap(model.player.currentItem)
+        XCTAssertNotEqual(item.presentationSize, .zero, "Con imagen, no se debe avisar de que falta")
+        XCTAssertTrue(item.textStyleRules?.isEmpty ?? true)
+        model.apply(SubtitleStyle(size: .tiny, color: .yellow))
+        XCTAssertEqual(item.textStyleRules?.count, 1)
         let loaded = try await item.asset.loadMediaSelectionGroup(for: .audible)
         let group = try XCTUnwrap(loaded)
         XCTAssertEqual(group.options.count, 2)
@@ -564,11 +590,48 @@ final class SeriesTests: XCTestCase {
 
     func testNextEpisode() async throws {
         let addon = try await AddonClient.addon(from: "https://serie.test")
-        let next = await NextEpisode.target(after: target, addons: [addon])
+        let next = try await NextEpisode.target(after: target, addons: [addon])
         XCTAssertEqual(next?.videoId, "tt1:2:1")
         XCTAssertEqual(next?.title, "Serie 2x01 · Vuelta")
-        let last = await NextEpisode.target(after: try XCTUnwrap(next), addons: [addon])
+        let last = try await NextEpisode.target(after: try XCTUnwrap(next), addons: [addon])
         XCTAssertNil(last)
+        // Que el addon falle no es lo mismo que no haya más.
+        let unknown = PlayTarget(meta: Meta(id: "tt9", type: "series", name: "Otra"), videoId: "tt9:1:1", title: "Uno")
+        do {
+            _ = try await NextEpisode.target(after: unknown, addons: [addon])
+            XCTFail("Debe dar error")
+        } catch {}
+    }
+
+    func testBrokenSubtitlesTryAnotherAndThenSaySo() async throws {
+        func load(_ files: [String]) async throws -> ExternalSubtitles {
+            let list = files.map { #"{"url":"https://serie.test/\#($0)","lang":"spa"}"# }.joined(separator: ",")
+            let subtitles = ExternalSubtitles()
+            await subtitles.load(try source(#"{"url":"https://a.com/1","subtitles":[\#(list)]}"#), target: target, addons: [])
+            subtitles.choose(subtitles.tracks.first)
+            return subtitles
+        }
+        let good = try await load(["roto.srt", "es.srt"])
+        for _ in 0..<60 where good.view.text == nil {
+            try await Task.sleep(for: .milliseconds(50))
+            good.update(time: 1.5)
+        }
+        XCTAssertEqual(good.view.text, "Hola")
+        XCTAssertEqual(good.selected?.url, "https://serie.test/es.srt")
+        XCTAssertNil(good.view.notification)
+
+        let bad = try await load(["roto1.srt", "roto2.srt"])
+        for _ in 0..<60 where bad.view.notification == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(bad.view.notification)
+        XCTAssertNil(bad.selected, "No debe quedar marcado lo que no se ve")
+    }
+
+    func testSaysWhichAddonDidNotAnswer() async throws {
+        let addon = try await AddonClient.addon(from: "https://serie.test")
+        let subtitles = ExternalSubtitles()
+        let unknown = PlayTarget(meta: target.meta, videoId: "tt1:9:9", title: "Otro")
+        await subtitles.load(try source(#"{"url":"https://a.com/1"}"#), target: unknown, addons: [addon])
+        XCTAssertEqual(subtitles.notice, "No ha respondido: S")
     }
 
     func testSkipsUnreleasedEpisode() throws {
@@ -597,6 +660,27 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(AddonStore(defaults: defaults).isConfigured)
         defaults.set(Data("[]".utf8), forKey: "addons")
         XCTAssertTrue(AddonStore(defaults: defaults).isConfigured)
+    }
+
+    func testKeepsWhatCanBeRead() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-rescue"))
+        defaults.removePersistentDomain(forName: "test-rescue")
+        let saved = Data(#"[{"id":"tt1","type":"movie","name":"Peli"},{"roto":1}]"#.utf8)
+        defaults.set(saved, forKey: "library")
+        XCTAssertEqual(LibraryStore(defaults: defaults).items.map(\.id), ["tt1"])
+        XCTAssertEqual(defaults.data(forKey: "library-rescate"), saved)
+        XCTAssertNil(defaults.data(forKey: "progress-rescate"))
+    }
+
+    func testPlaceEvenWhenWatched() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-place"))
+        defaults.removePersistentDomain(forName: "test-place")
+        let store = LibraryStore(defaults: defaults)
+        let target = PlayTarget(meta: Meta(id: "tt1", type: "movie", name: "Peli"), videoId: "tt1", title: "Peli")
+        let began = Date()
+        store.record(target, position: 95, duration: 100)
+        XCTAssertEqual(store.position(target, since: began), 95)
+        XCTAssertNil(store.position(target, since: Date().addingTimeInterval(60)), "Lo de otro día no cuenta")
     }
 
     func testSameIdInDifferentTypes() throws {
