@@ -124,7 +124,16 @@ jobs:
           fi
           VER=$(sed -nE 's/.*MARKETING_VERSION: "([^"]+)".*/\1/p' project.yml)
           test -n "$VER"
-          gh release create "v$VER-$GITHUB_RUN_NUMBER" build/Butaca-sin-firmar.ipa \
-            --target "$GITHUB_SHA" --latest \
-            --title "Butaca $VER ($GITHUB_RUN_NUMBER)" \
-            --notes "$(git log -1 --format=%s)"
+          TAG="v$VER-$GITHUB_RUN_NUMBER"
+          # Subir el archivo puede fallar por algo pasajero: se quita lo que haya quedado a medias y se repite.
+          for TRY in 1 2 3; do
+            if gh release create "$TAG" build/Butaca-sin-firmar.ipa \
+              --target "$GITHUB_SHA" --latest \
+              --title "Butaca $VER ($GITHUB_RUN_NUMBER)" \
+              --notes "$(git log -1 --format=%s)" 2> error.txt; then exit 0; fi
+            cat error.txt
+            echo "::warning title=Publicar, intento $TRY::$(head -c 400 error.txt | tr '\n' ' ')"
+            gh release delete "$TAG" --yes 2>/dev/null || true
+            sleep 20
+          done
+          exit 1
